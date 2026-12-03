@@ -141,7 +141,10 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
         var preview = S("BodyPreview");
         var location = S("Location", "DisplayName");
         var locationUri = S("Location", "LocationUri");
-        var join = S("OnlineMeeting", "JoinUrl") ?? S("OnlineMeetingUrl")
+        // A structured API field used to be taken as it stood while a link scraped out of free text had
+        // to pass the host allowlist below. Both are attacker-influenceable, because anyone can send a
+        // meeting invitation, so both now answer to the same rule.
+        var join = SanitizeJoinUrl(S("OnlineMeeting", "JoinUrl") ?? S("OnlineMeetingUrl"))
             ?? FindJoinUrl(location) ?? FindLocationUrl(location) ?? FindLocationUrl(locationUri)
             ?? FindJoinUrl(preview);
         var cats = e["Categories"]?.AsArray();
@@ -202,6 +205,19 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
             && !string.IsNullOrEmpty(uri.Host)
             ? candidate : null;
+    }
+
+    // A whole value that is a meeting link, or nothing. Stricter than FindJoinUrl on purpose: there the
+    // job is to find a link inside a sentence, here the value claims to be the link, so anything before
+    // or after it means it is not what it says. That is also what stops
+    // "https://teams.microsoft.com/l/meetup-join/x" counting when it is merely a parameter of someone
+    // else's URL - the match has to start at the very beginning of the value.
+    internal static string? SanitizeJoinUrl(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return null;
+        var trimmed = candidate.Trim();
+        var m = JoinUrlRegex().Match(trimmed);
+        return m is { Success: true, Index: 0 } && m.Length == trimmed.Length ? trimmed : null;
     }
 
     [GeneratedRegex(@"https://(?:teams\.microsoft\.com/l/meetup-join|teams\.live\.com/meet|(?:[\w-]+\.)*zoom\.us/(?:j|my|w)/|meet\.google\.com/|(?:[\w-]+\.)*webex\.com/(?:meet|join|[\w.-]+/j\.php)|(?:[\w-]+\.)*gotomeeting\.com/join|(?:[\w-]+\.)*chime\.aws/)[^\s""'<>]*", RegexOptions.IgnoreCase)]
