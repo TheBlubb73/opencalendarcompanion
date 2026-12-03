@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Text;
-using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -42,6 +40,8 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     readonly OwaUnloadSuspension unload;
     readonly Dictionary<string, (string Token, DateTimeOffset Expires)> tokens = [];
     readonly Dictionary<string, TaskCompletionSource<string>> pending = [];
+    // The tenant of the first token we read this session. See SameTenant.
+    string? pinnedTenant;
     bool capturedSinceNavigate, signInVisible;
     System.Windows.Forms.Timer? promptTimer, giveUpTimer;
 
@@ -207,6 +207,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         view.CoreWebView2.CookieManager.DeleteAllCookies();
         await view.CoreWebView2.Profile.ClearBrowsingDataAsync();
         tokens.Clear();
+        pinnedTenant = null; // whoever signs in next is the tenant for this session
         ShowForSignIn();
     }
 
@@ -228,7 +229,15 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             if (TraceOrigins) Debug.WriteLine($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; we have {page.GetLeftPart(UriPartial.Authority)} loaded.");
             return;
         }
-        tokens[resource] = (auth, ReadExpiry(auth) ?? DateTimeOffset.UtcNow.AddMinutes(45));
+        var claims = JwtClaims.TryRead(auth);
+        var tenant = claims?.TenantId;
+        if (!SameTenant(pinnedTenant, tenant))
+        {
+            if (TraceOrigins) Debug.WriteLine($"Ignored a {resource} token issued for tenant {tenant}; this session signed in as {pinnedTenant}.");
+            return;
+        }
+        pinnedTenant ??= tenant;
+        tokens[resource] = (auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45));
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
         if (pending.Remove(resource, out var waiting))
@@ -238,19 +247,14 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         }
     }
 
-    static DateTimeOffset? ReadExpiry(string bearer)
-    {
-        try
-        {
-            var parts = bearer["Bearer ".Length..].Split('.');
-            if (parts.Length < 2) return null;
-            var b64 = parts[1].Replace('-', '+').Replace('_', '/');
-            b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
-            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
-            return doc.RootElement.TryGetProperty("exp", out var exp) ? DateTimeOffset.FromUnixTimeSeconds(exp.GetInt64()) : null;
-        }
-        catch { return null; }
-    }
+    // One sign-in, one tenant. The first token we can read fixes it, and a token minted for a different
+    // tenant is refused rather than tried: a second account added inside the same WebView would
+    // otherwise end up reading or writing the first tenant's mailbox with its own, narrower token.
+    // A token whose claims we cannot read is not evidence of anything, so it neither pins the session
+    // nor is refused by it - that is the whole reason this is a separate question from checking the
+    // audience, which we cannot do without knowing every audience Microsoft mints for each service.
+    internal static bool SameTenant(string? pinned, string? candidate) =>
+        pinned == null || candidate == null || string.Equals(pinned, candidate, StringComparison.OrdinalIgnoreCase);
 
     public void Dispose() { suspension.Dispose(); idleSuspendTimer.Dispose(); promptTimer?.Dispose(); giveUpTimer?.Dispose(); form.Dispose(); }
 
