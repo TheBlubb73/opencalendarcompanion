@@ -103,4 +103,33 @@ public class M365OriginsTests
         Assert.True(M365Origins.MayNavigate(new Uri("HTTPS://outlook.office.com/calendar/")));
         Assert.Equal(TokenResource.Outlook, M365Origins.Classify(new Uri("HTTPS://outlook.office.com/api/v2.0/me"), new Uri(OutlookPage)));
     }
+
+    [Theory]
+    [InlineData(TokenResource.Outlook, "https://outlook.office.com")]
+    [InlineData(TokenResource.Outlook, "https://outlook.cloud.microsoft")]
+    [InlineData(TokenResource.Graph, "https://graph.microsoft.com")]
+    [InlineData(TokenResource.Presence, "https://presence.teams.microsoft.com")]
+    public void RecognisesAUrlAudienceNamedForTheResourceWeWant(string resource, string audience) =>
+        Assert.Equal(M365Origins.AudienceMatch.Matches, M365Origins.AudienceFor(resource, [audience]));
+
+    [Theory]
+    [InlineData(TokenResource.Outlook, "https://graph.microsoft.com")]
+    [InlineData(TokenResource.Graph, "https://outlook.office.com")]
+    [InlineData(TokenResource.Graph, "https://presence.teams.microsoft.com")]
+    public void SpotsAUrlAudienceNamedForADifferentResource(string resource, string audience) =>
+        Assert.Equal(M365Origins.AudienceMatch.Contradicts, M365Origins.AudienceFor(resource, [audience]));
+
+    // A token can be valid for several resources at once; one matching audience is enough.
+    [Fact]
+    public void OneMatchingAudienceOutweighsOthers() =>
+        Assert.Equal(M365Origins.AudienceMatch.Matches,
+            M365Origins.AudienceFor(TokenResource.Outlook, ["https://graph.microsoft.com", "https://outlook.office.com"]));
+
+    [Theory]
+    [InlineData(TokenResource.Outlook, "")]                                            // no audience claim
+    [InlineData(TokenResource.Outlook, "00000002-0000-0ff1-ce00-000000000000")]        // a service id, not a URL
+    [InlineData(TokenResource.Outlook, "https://some-service.we-do-not-model.test")]   // a URL we don't know
+    public void SaysUnknownRatherThanGuessing(string resource, string audience) =>
+        Assert.Equal(M365Origins.AudienceMatch.Unknown,
+            M365Origins.AudienceFor(resource, audience.Length == 0 ? [] : [audience]));
 }

@@ -41,6 +41,51 @@ public static class M365Origins
     // docs/security-hardening-plan.md, decision 3.
     static readonly string[] Presence = ["presence.teams.microsoft.com"];
 
+    static readonly (string Resource, string[] Hosts)[] Resources =
+    [
+        (TokenResource.Outlook, Outlook), (TokenResource.Graph, Graph), (TokenResource.Presence, Presence),
+    ];
+
+    // How well a token's audience fits the resource we would use it for.
+    public enum AudienceMatch
+    {
+        // The audience names one of our resources, and it is the one we asked for.
+        Matches,
+        // The audience names one of our resources, but a different one: this token would be replayed
+        // across services.
+        Contradicts,
+        // We cannot tell. Most Microsoft tokens carry an audience identifier that is not a URL, and we
+        // do not know those identifiers, so "unknown" is the truthful answer far more often than not.
+        Unknown,
+    }
+
+    // Checks the audience claim, as far as it can be checked without a table of Microsoft's internal
+    // service identifiers. URL-shaped audiences are judged; anything else is Unknown rather than
+    // assumed to be fine or assumed to be hostile.
+    //
+    // Deliberately not enforced yet. Rejecting on Unknown would break sign-in, because we cannot
+    // enumerate the identifiers Microsoft mints per service from here, and a wrong guess is an app that
+    // no longer works. OwaTokenProvider traces the verdict instead, so the real values can be collected
+    // from a live tenant and this can be turned into a rule with evidence behind it.
+    public static AudienceMatch AudienceFor(string resource, IReadOnlyList<string> audiences)
+    {
+        // A token valid for several resources is valid for all of them, so one matching audience wins
+        // over any number of audiences belonging to other services.
+        var contradiction = AudienceMatch.Unknown;
+        foreach (var audience in audiences)
+        {
+            if (!Uri.TryCreate(audience, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) continue;
+            foreach (var (name, hosts) in Resources)
+            {
+                if (!On(uri, hosts)) continue;
+                if (name == resource) return AudienceMatch.Matches;
+                contradiction = AudienceMatch.Contradicts;
+            }
+        }
+
+        return contradiction;
+    }
+
     // What the sign-in WebView may load in its top frame. Cancelling everything else is what makes
     // the page origin a trust anchor: if the page cannot leave this set, no third-party document can
     // ever become it. Only about: is allowed outside the list, because we navigate the view there

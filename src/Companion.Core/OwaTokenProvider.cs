@@ -237,6 +237,10 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             return;
         }
         pinnedTenant ??= tenant;
+        // Measured, not enforced: see M365Origins.AudienceFor for why an unknown audience is not yet a
+        // reason to refuse. This is how the real audience identifiers get collected from a live tenant.
+        if (TraceOrigins && claims is { } c && M365Origins.AudienceFor(resource, c.Audiences) is var match && match != M365Origins.AudienceMatch.Matches)
+            Debug.WriteLine($"Read a {resource} token whose audience is {c.Audience ?? "(none)"} ({match}).");
         tokens[resource] = (auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45));
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
