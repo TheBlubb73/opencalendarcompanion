@@ -27,9 +27,9 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     // If OWA signed in but never called a service we're waiting for, stop waiting for it.
     static readonly TimeSpan UnavailableDelay = TimeSpan.FromSeconds(45);
     static readonly TimeSpan InitialSuspendDelay = TimeSpan.FromSeconds(2);
-    // Traces which origins we refused a token from (never the token itself) so a missing cloud host
-    // can be reported. Same switch that opens DevTools.
-    static readonly bool TraceOrigins = Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
+    // Records which origins we refused a token from (never the token itself), so a missing cloud host can
+    // be reported by the person who hit it. Same switch that opens DevTools.
+    readonly DiagnosticLog log;
 
     readonly CoreWebView2Environment env;
     readonly string owaUrl;
@@ -59,6 +59,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     {
         this.env = env;
         owaUrl = app.OwaUrl;
+        log = DiagnosticLog.For(app);
         form = new HiddenForm
         {
             Text = $"Sign in to Microsoft 365 - {app.Name}",
@@ -122,7 +123,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         {
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var to) || M365Origins.MayNavigate(to)) return;
             e.Cancel = true;
-            if (TraceOrigins) Debug.WriteLine($"Blocked the sign-in window from navigating to {to.GetLeftPart(UriPartial.Authority)}.");
+            log.Line($"Blocked the sign-in window from navigating to {to.GetLeftPart(UriPartial.Authority)}.");
             form.BeginInvoke(() => view.CoreWebView2.Navigate(owaUrl)); // don't leave a dead window
         };
         cw.NavigationCompleted += async (_, _) =>
@@ -250,21 +251,21 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         {
             // A bearer token addressed to an origin other than the page we loaded is not ours: keep it
             // out of the cache and leave Host alone.
-            if (TraceOrigins) Debug.WriteLine($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; we have {page.GetLeftPart(UriPartial.Authority)} loaded.");
+            log.Line($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; we have {page.GetLeftPart(UriPartial.Authority)} loaded.");
             return;
         }
         var claims = JwtClaims.TryRead(auth);
         var tenant = claims?.TenantId;
         if (!SameTenant(pinnedTenant, tenant))
         {
-            if (TraceOrigins) Debug.WriteLine($"Ignored a {resource} token issued for tenant {tenant}; this session signed in as {pinnedTenant}.");
+            log.Line($"Ignored a {resource} token issued for tenant {tenant}; this session signed in as {pinnedTenant}.");
             return;
         }
         pinnedTenant ??= tenant;
         // Measured, not enforced: see M365Origins.AudienceFor for why an unknown audience is not yet a
         // reason to refuse. This is how the real audience identifiers get collected from a live tenant.
-        if (TraceOrigins && claims is { } c && M365Origins.AudienceFor(resource, c.Audiences) is var match && match != M365Origins.AudienceMatch.Matches)
-            Debug.WriteLine($"Read a {resource} token whose audience is {c.Audience ?? "(none)"} ({match}).");
+        if (log.Enabled && claims is { } c && M365Origins.AudienceFor(resource, c.Audiences) is var match && match != M365Origins.AudienceMatch.Matches)
+            log.Line($"Read a {resource} token whose audience is {c.Audience ?? "(none)"} ({match}).");
         var captured = new Captured(auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45), tokenEpoch, ++captureSeq);
         tokens[resource] = captured;
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;

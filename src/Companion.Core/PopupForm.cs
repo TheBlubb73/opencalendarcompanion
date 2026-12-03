@@ -17,10 +17,10 @@ public sealed partial class PopupForm : Form
     const int PopupWidth = 420, PopupHeight = 720;
     static readonly TimeSpan IdleSuspendDelay = TimeSpan.FromSeconds(3);
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    static readonly bool TraceBridge = Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
 
     readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(0x1F, 0x1F, 0x1F) };
     readonly AppInfo app;
+    readonly DiagnosticLog log;
     readonly ShortcutRegistration shortcuts;
     readonly PopupScreenPreference screenPreference = new();
     readonly System.Windows.Forms.Timer idleSuspendTimer;
@@ -37,6 +37,7 @@ public sealed partial class PopupForm : Form
     public PopupForm(AppInfo app)
     {
         this.app = app;
+        log = DiagnosticLog.For(app);
         shortcuts = new ShortcutRegistration(
             (id, shortcut) => RegisterHotKey(Handle, id, shortcut.Modifiers | 0x4000, (uint)shortcut.Key),
             id => UnregisterHotKey(Handle, id));
@@ -196,7 +197,7 @@ public sealed partial class PopupForm : Form
         cw.WebResourceRequested += (_, e) => e.Response = ServeEmbedded(env, app, e.Request.Uri);
         cw.Settings.AreDefaultContextMenusEnabled = false;
         cw.Settings.IsStatusBarEnabled = false;
-        cw.Settings.AreDevToolsEnabled = Debugger.IsAttached || Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
+        cw.Settings.AreDevToolsEnabled = Debugger.IsAttached || log.Enabled;
         cw.Settings.IsZoomControlEnabled = false;
         cw.WebMessageReceived += OnMessage;
         // The bridge can shell-open URLs, write the clipboard and ask Microsoft for the user's data.
@@ -395,7 +396,7 @@ public sealed partial class PopupForm : Form
         {
             // Loud in the debugger and under OCC_DEVTOOLS, silent otherwise: if a WebView2 version ever
             // reports Source differently than we expect, the app would look dead rather than odd.
-            if (TraceBridge) Debug.WriteLine($"Ignored a web message from {e.Source}.");
+            log.Line($"Ignored a web message from {e.Source}.");
             return;
         }
         using var doc = JsonDocument.Parse(e.WebMessageAsJson);

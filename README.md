@@ -186,11 +186,27 @@ Environment variables for debugging:
 
 | Variable | Effect |
 |---|---|
-| `OCC_DEVTOOLS=1` | Enables WebView2 DevTools (F12) in the popup |
+| `OCC_DEVTOOLS=1` | Enables WebView2 DevTools (F12) in the popup and writes a [diagnostic log](#when-it-misbehaves) |
 | `OCC_PIN=1` | Keeps the popup open when it loses focus |
 
 Update checks are not affected by any environment variable. The silent background check is skipped
 only while a debugger is attached; **Check for updates...** in the tray menu always works.
+
+### When it misbehaves
+
+Some problems only happen once, on a real account, and a description of one is worth much less than a
+record of it. Both apps can write that record to a file:
+
+```
+%LOCALAPPDATA%\OpenCalendarCompanion\diagnostics\trace.log
+```
+
+To turn it on, set `OCC_DEVTOOLS=1`, or - in a released build, with no shell involved - create an empty
+file named `diagnostics.on` in `%LOCALAPPDATA%\OpenCalendarCompanion` (or `OpenPeopleCompanion`). It
+takes effect in the session that is already running, so you do not have to restart and hope the problem
+repeats. The file then records the Microsoft origins your account used, which ones the app refused, and
+your tenant identifier. It never records a token, a meeting, or a name, and the app stops growing it at
+2 MB. Attaching it to a [report](SECURITY.md) tells more than any description could.
 
 ## Security
 
