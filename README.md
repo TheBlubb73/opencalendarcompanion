@@ -162,7 +162,10 @@ Environment variables for debugging:
 | Variable | Effect |
 |---|---|
 | `OCC_DEVTOOLS=1` | Enables WebView2 DevTools (F12) in the popup |
-| `OCC_PIN=1` | Keeps the popup open when it loses focus, and skips the automatic update check |
+| `OCC_PIN=1` | Keeps the popup open when it loses focus |
+
+Update checks are not affected by any environment variable. The silent background check is skipped
+only while a debugger is attached; **Check for updates...** in the tray menu always works.
 
 ## License
 

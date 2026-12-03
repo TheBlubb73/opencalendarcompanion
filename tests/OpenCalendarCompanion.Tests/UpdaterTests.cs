@@ -117,4 +117,20 @@ public class UpdaterTests
         Assert.True(gate.TryEnter(isInteractive: true));
         gate.Exit();
     }
+
+    // OCC_PIN keeps the popup open for local testing and used to disable the background update check as a
+    // side effect, so a variable left over from a debugging session pinned the machine to an old build in
+    // silence. Nothing but a debugger may do that now.
+    [Fact]
+    public void AnEnvironmentVariableCannotSkipUpdates()
+    {
+        var had = Environment.GetEnvironmentVariable("OCC_PIN");
+        Environment.SetEnvironmentVariable("OCC_PIN", "1");
+        try
+        {
+            Assert.False(Updater.SkipAutomaticCheck(debuggerAttached: false));
+            Assert.True(Updater.SkipAutomaticCheck(debuggerAttached: true));
+        }
+        finally { Environment.SetEnvironmentVariable("OCC_PIN", had); }
+    }
 }

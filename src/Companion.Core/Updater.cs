@@ -87,12 +87,23 @@ static class Updater
         catch (Exception) { return false; }
     }
 
+    // Whether to skip the silent background check. Deliberately not tied to OCC_PIN, which exists to keep
+    // the popup open during local testing and used to switch updates off here as a side effect: an
+    // environment variable that outlives the debugging session that set it pins a machine to an old build
+    // forever, and says nothing while doing it. A future fix - including the signature verification this
+    // file is about to grow - would then simply never arrive. A debugger is the honest signal, because it
+    // is gone the moment the session is. The menu's "Check for updates..." is unaffected either way.
+    //
+    // The function looks redundant next to its one call site. It exists so that
+    // AnEnvironmentVariableCannotSkipUpdates keeps failing if the variable is ever wired back in.
+    internal static bool SkipAutomaticCheck(bool debuggerAttached) => debuggerAttached;
+
     public static async Task CheckAsync(AppInfo app, bool interactive)
     {
         if (!interactive)
         {
-            // OCC_PIN marks a local debug session; don't nag it with release updates.
-            if (Environment.GetEnvironmentVariable("OCC_PIN") == "1") return;
+            // Nothing but a debugger may skip the background check. OCC_PIN used to, silently and forever.
+            if (SkipAutomaticCheck(System.Diagnostics.Debugger.IsAttached)) return;
             await Task.Delay(TimeSpan.FromSeconds(5));
         }
         if (!gate.TryEnter(interactive)) return;
