@@ -208,6 +208,14 @@ repeats. The file then records the Microsoft origins your account used, which on
 your tenant identifier. It never records a token, a meeting, or a name, and the app stops growing it at
 2 MB. Attaching it to a [report](SECURITY.md) tells more than any description could.
 
+When the question is not what went wrong but whether something happened at all - *does Outlook on the web
+ever call this service?* - create `diagnostics.probe` in that same folder instead. Then every request the
+app is told about gets a line, including ones that carry no credentials: a request without a header leaves
+no trace in the ordinary log, so a request that never happened and a request the app could not read a
+token from look identical there. The probe records the host and the first path segment and nothing else -
+never an address inside a URL or a query string, which is where other people's names would be. It is
+chatty, so delete the file once you have your answer.
+
 ## Security
 
 Found a way to get a token, a session, someone else's calendar, or code onto a machine running this?

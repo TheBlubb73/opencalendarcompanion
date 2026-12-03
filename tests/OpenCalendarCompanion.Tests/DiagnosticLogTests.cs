@@ -152,6 +152,45 @@ public class DiagnosticLogTests : IDisposable
         log.Line("and neither does this");
     }
 
+    // The probe marker is a diagnostics switch too: asking to see every request is asking for a trace. The
+    // two cases beside it are the ones that would be silently wrong - a probe that turns logging on but
+    // never reports, and a probe that is off.
+    [Fact]
+    public void TheProbeMarkerStartsTheSameLog()
+    {
+        File.WriteAllText(Path.Combine(folder, DiagnosticLog.ProbeMarkerFileName), "");
+        var log = new DiagnosticLog(folder);
+        Assert.True(log.Enabled);
+        Assert.True(log.ProbeEnabled);
+        log.Line("Probe: https://graph.microsoft.com/v1.0/… (without an Authorization header).");
+        Assert.Contains("graph.microsoft.com", File.ReadAllText(TraceFile));
+    }
+
+    [Fact]
+    public void TheProbeIsOffWhenOnlyTheOrdinaryMarkerIsOn()
+    {
+        // Otherwise the chatty mode would be the default for everyone who turns diagnostics on to look at
+        // one sign-in, and the file would hold nothing but request lines by the time they looked.
+        File.WriteAllText(Path.Combine(folder, DiagnosticLog.MarkerFileName), "");
+        var log = new DiagnosticLog(folder);
+        Assert.True(log.Enabled);
+        Assert.False(log.ProbeEnabled);
+    }
+
+    [Fact]
+    public void TheProbeCanBeTurnedOnWhileTheAppIsRunning()
+    {
+        // Same reason as the on-marker: the call worth seeing may only happen once, and it may be in the
+        // window that starts after somebody realises they need it.
+        File.WriteAllText(Path.Combine(folder, DiagnosticLog.MarkerFileName), "");
+        var log = new DiagnosticLog(folder);
+        Assert.False(log.ProbeEnabled);
+        File.WriteAllText(Path.Combine(folder, DiagnosticLog.ProbeMarkerFileName), "");
+        Assert.True(log.ProbeEnabled);
+        File.Delete(Path.Combine(folder, DiagnosticLog.ProbeMarkerFileName));
+        Assert.False(log.ProbeEnabled);
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }

@@ -14,6 +14,15 @@ public sealed class DiagnosticLog
 {
     public const string EnvVar = "OCC_DEVTOOLS";
     public const string MarkerFileName = "diagnostics.on";
+
+    // Turns the probe on: every request the WebView reports gets a line, whether or not it carries an
+    // Authorization header. The normal log can only ever show a request that had a token in it, which makes
+    // it useless for the question that keeps coming up - "does Outlook on the web call that host at all?" -
+    // because a call without a header leaves no trace and looks identical to a call that never happened.
+    // Kept behind its own marker rather than part of diagnostics.on because it is chatty: a loaded Outlook
+    // page is dozens of lines a minute.
+    public const string ProbeMarkerFileName = "diagnostics.probe";
+
     public const string FolderName = "diagnostics";
     public const string FileName = "trace.log";
     internal const long SizeCap = 2 * 1024 * 1024;
@@ -58,6 +67,13 @@ public sealed class DiagnosticLog
     public string? FilePath
     {
         get { lock (gate) return path; }
+    }
+
+    // Read on every call, like the on-marker, so a probe can be switched on while the app is running - the
+    // request worth seeing may only happen once.
+    public bool ProbeEnabled
+    {
+        get { lock (gate) return !broken && path != null && File.Exists(Path.Combine(dataFolder, ProbeMarkerFileName)); }
     }
 
     public void Line(string message)
@@ -110,9 +126,12 @@ public sealed class DiagnosticLog
 
     // Turning this on has to be possible from a released app, by somebody sitting in front of the machine
     // where the bug happens, without a developer's shell: either an environment variable for a person who
-    // has a shell, or a file they can create next to the app's own data.
+    // has a shell, or a file they can create next to the app's own data. The probe marker starts the same
+    // log - asking for the probe is asking for diagnostics.
     internal static bool Wanted(string dataFolder) =>
-        Environment.GetEnvironmentVariable(EnvVar) == "1" || File.Exists(Path.Combine(dataFolder, MarkerFileName));
+        Environment.GetEnvironmentVariable(EnvVar) == "1"
+        || File.Exists(Path.Combine(dataFolder, MarkerFileName))
+        || File.Exists(Path.Combine(dataFolder, ProbeMarkerFileName));
 
     internal static string Sanitise(string message) => JwtShaped.Replace(AsHeader.Replace(message, "$1[token]"), "[token]");
 }

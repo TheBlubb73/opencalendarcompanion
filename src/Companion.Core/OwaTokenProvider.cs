@@ -255,6 +255,20 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 
     string Why() => WhyGaveUp(pending.Keys.ToList(), tokens, tokenEpoch);
 
+    // What the probe writes for one request: host, first path segment, and whether an Authorization header
+    // was on it. Nothing else. The query string goes because that is where an id, an address or a token
+    // would be, and so do deeper segments - /v1.0/users/ says what we need to know and
+    // /v1.0/users/someone@contoso.com would put a colleague of whoever is signed in into a file that may
+    // end up attached to a bug report.
+    internal static string ProbeLine(string url, bool authorized)
+    {
+        var with = authorized ? "with" : "without";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return $"Probe: a request we could not parse ({with} an Authorization header).";
+        var first = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return $"Probe: {uri.GetLeftPart(UriPartial.Authority)}{(first is null ? "/" : "/" + first + "/…")} ({with} an Authorization header).";
+    }
+
     public async Task SwitchAccountAsync()
     {
         unload.CancelAndResume();
@@ -268,7 +282,12 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     void OnRequest(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
         var headers = e.Request.Headers;
-        if (!headers.Contains("Authorization")) return;
+        var authorized = headers.Contains("Authorization");
+        // Before the early return below, which is the whole point: without a header the request used to
+        // vanish from the record, so "no Graph traffic" and "Graph traffic we could not read a token from"
+        // were the same observation.
+        if (log.ProbeEnabled) log.Line(ProbeLine(e.Request.Uri, authorized));
+        if (!authorized) return;
         var auth = headers.GetHeader("Authorization");
         if (string.IsNullOrWhiteSpace(auth)) return;
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) auth = "Bearer " + auth;
