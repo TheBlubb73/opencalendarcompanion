@@ -85,12 +85,66 @@ static class Updater
         return $"{appName} {tag} is available.\n\n{notes}\n\n{releaseUrl}\n\nUpdate and restart now?";
     }
 
-    internal static void ValidateArchive(string path)
+    // Both checks an update has to pass before anything on this machine is replaced.
+    //
+    // The first is that the update is complete: the apps that must always be there ship in one ZIP and
+    // updating replaces them, so a release missing one would leave a machine with a calendar that can no
+    // longer talk to the people popup. The second is who built it. Every executable in the archive is
+    // extracted to a private folder and run through CodeSigning, because the signature lives in the
+    // executable and the ZIP around it is not signed and has no published checksum. Extraction writes to a
+    // path we build ourselves - never to entry.FullName, which is text from the archive and the usual way
+    // out of a staging folder.
+    //
+    // One window is left open and is worth naming: this verifies a copy, and Updatum then installs the ZIP
+    // again. The two happen one after the other on a file in our own user's temp folder, so replacing it in
+    // between needs code execution on this machine already - which is the thing this check is a defence
+    // against, not a substitute for.
+    internal static void ValidateArchive(string path, bool interactive, DiagnosticLog log)
     {
-        using var archive = ZipFile.OpenRead(path);
-        foreach (var id in AppInfo.RequiredIds)
-            if (archive.GetEntry(id + ".exe") == null)
-                throw new InvalidDataException($"The update is missing {id}.exe. No applications were closed or updated.");
+        var staging = Path.Combine(Path.GetTempPath(), "opencompanion-verify-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            // Complete first, then trustworthy: a release that would leave one app behind is a different
+            // answer, cheaper to state, and should not be diagnosed by hashing 100 MB of it first.
+            // Complete means RequiredIds, not AllIds. Files is optional by upstream's own decision, and
+            // demanding an executable a release may legitimately leave out refuses a good update - the
+            // self-inflicted outage that refactor exists to avoid.
+            var extracted = new List<string>();
+            using (var archive = ZipFile.OpenRead(path))
+            {
+                foreach (var id in AppInfo.RequiredIds)
+                    if (archive.GetEntry(id + ".exe") == null)
+                        throw new InvalidDataException($"The update is missing {id}.exe. No applications were closed or updated.");
+
+                // Everything the archive carries gets verified, not only what we require: an optional
+                // executable still lands on this machine and still runs with the user's rights.
+                foreach (var entry in archive.Entries.Where(entry => entry.FullName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+                {
+                    // Numbered, so two entries that share a file name cannot overwrite each other here.
+                    var file = Path.Combine(staging, $"{extracted.Count}-{Path.GetFileName(entry.FullName)}");
+                    entry.ExtractToFile(file);
+                    extracted.Add(file);
+                }
+            }
+
+            foreach (var file in extracted)
+            {
+                var verdict = CodeSigning.Verify(file);
+                log.Line($"Update candidate {Path.GetFileName(file)}: {verdict.Verdict} (signer {(string.IsNullOrWhiteSpace(verdict.Publisher) ? "none" : verdict.Publisher)}; {verdict.Detail}).");
+                if (verdict.Accepted) continue;
+                if (CodeSigning.OverrideAllowed(interactive, Environment.GetEnvironmentVariable(CodeSigning.OverrideVariable)))
+                {
+                    log.Line($"Accepted {Path.GetFileName(file)} anyway because {CodeSigning.OverrideVariable}=1 was set while a person was watching the update.");
+                    continue;
+                }
+                throw new InvalidDataException(Refusal(verdict.Verdict));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(staging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     // Updating replaces the exes in place, so it needs to create files in their folder.
@@ -104,6 +158,31 @@ static class Updater
         }
         catch (Exception) { return false; }
     }
+
+    // What the person sees, in the same box that asked whether to update. Deliberately not "verification
+    // failed": an unsigned build is the likely cause, it has happened to this project's own releases, and
+    // "contact the publisher" is the wrong instinct when the answer is that a release was cut without the
+    // signing credentials.
+    internal static string Refusal(CodeSigning.Verdict verdict) => verdict switch
+    {
+        CodeSigning.Verdict.Unsigned =>
+            "That update is not signed, so it was not installed. Releases are signed by their publisher, and an\n" +
+            "unsigned one can't be told apart from one that someone put in the release's place.\n\n" +
+            "Nothing on this PC was changed.",
+        CodeSigning.Verdict.WrongPublisher =>
+            "That update was signed by someone other than this app's publisher, so it was not installed.\n\n" +
+            "Nothing on this PC was changed.",
+        CodeSigning.Verdict.Revoked =>
+            "The certificate that signed that update has been revoked, so it was not installed.\n\n" +
+            "Nothing on this PC was changed.",
+        CodeSigning.Verdict.UntrustedChain =>
+            "The certificate that signed that update does not chain to the authority this app trusts, so it was\n" +
+            "not installed.\n\nNothing on this PC was changed.",
+        CodeSigning.Verdict.Failed =>
+            "Windows refused the signature on that update, so it was not installed.\n\nNothing on this PC was changed.",
+        _ =>
+            "The signature on that update could not be read, so it was not installed.\n\nNothing on this PC was changed.",
+    };
 
     // Whether to skip the silent background check. Deliberately not tied to OCC_PIN, which exists to keep
     // the popup open during local testing and used to switch updates off here as a side effect: an
@@ -163,7 +242,7 @@ static class Updater
             installing = true;
             var download = await manager.DownloadUpdateAsync();
             if (download == null) throw new IOException("The update could not be downloaded.");
-            ValidateArchive(download.FilePath);
+            ValidateArchive(download.FilePath, interactive, DiagnosticLog.For(app));
             // Updatum only closes this process; ask the other companion apps to exit so their exes
             // aren't locked while the new files are copied in.
             foreach (var id in AppInfo.AllIds.Where(id => id != app.Id))

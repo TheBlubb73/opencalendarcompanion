@@ -57,6 +57,9 @@ public class UpdaterTests
     [InlineData(false, false)]
     public void RequiresOriginalExecutablesBeforeInstalling(bool includesPeople, bool includesFiles)
     {
+        // The entries are empty on purpose. Both cases now reach the signature check, so what is being
+        // separated here is which check refused: a release that would leave one app behind must say so, and
+        // not look like a signing problem.
         var path = Path.GetTempFileName();
         try
         {
@@ -67,8 +70,16 @@ public class UpdaterTests
                 if (includesFiles) zip.CreateEntry("OpenFilesCompanion.exe");
             }
 
-            if (includesPeople) Updater.ValidateArchive(path);
-            else Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path));
+            var refusal = Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path, interactive: false, DiagnosticLog.None));
+            if (includesPeople)
+            {
+                Assert.Contains("signed", refusal.Message);
+                Assert.DoesNotContain("missing", refusal.Message);
+            }
+            else
+            {
+                Assert.Contains("missing OpenPeopleCompanion.exe", refusal.Message);
+            }
         }
         finally { File.Delete(path); }
     }
