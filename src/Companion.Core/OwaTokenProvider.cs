@@ -38,11 +38,21 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     readonly System.Windows.Forms.Timer idleSuspendTimer;
     readonly WebViewSuspension suspension;
     readonly OwaUnloadSuspension unload;
-    readonly Dictionary<string, (string Token, DateTimeOffset Expires)> tokens = [];
-    readonly Dictionary<string, TaskCompletionSource<string>> pending = [];
+    readonly Dictionary<string, Captured> tokens = [];
+    readonly Dictionary<string, (TaskCompletionSource<string> Wait, long SinceSeq)> pending = [];
     // The tenant of the first token we read this session. See SameTenant.
     string? pinnedTenant;
+    // Counts page loads, so a token can be recognised as belonging to a page that is no longer there.
+    long tokenEpoch;
+    // Counts tokens we have stored, newest last. A wait records the count when it begins and is answered
+    // only by something above that number, which is what keeps a token that was already in the cache
+    // from being mistaken for the answer to it.
+    long captureSeq;
     bool capturedSinceNavigate, signInVisible;
+
+    // One token, and the two numbers that say when it arrived: `Epoch` is the page load that produced it,
+    // `Seq` is its place in the order of everything we have captured this session.
+    internal readonly record struct Captured(string Token, DateTimeOffset Expires, long Epoch, long Seq);
     System.Windows.Forms.Timer? promptTimer, giveUpTimer;
 
     public OwaTokenProvider(CoreWebView2Environment env, AppInfo app)
@@ -136,17 +146,29 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 
     public Task<string> GetTokenAsync(string resource = TokenResource.Outlook)
     {
-        if (tokens.TryGetValue(resource, out var t) && DateTimeOffset.UtcNow < t.Expires - TimeSpan.FromMinutes(5))
+        if (tokens.TryGetValue(resource, out var t) && Usable(t, tokenEpoch, DateTimeOffset.UtcNow))
             return Task.FromResult(t.Token);
-        if (pending.TryGetValue(resource, out var waiting)) return waiting.Task;
+        if (pending.TryGetValue(resource, out var waiting)) return waiting.Wait.Task;
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        pending[resource] = tcs;
+        // Only something captured from here on can answer this wait; see Answers.
+        pending[resource] = (tcs, captureSeq);
         if (pending.Count == 1) Load();
         return tcs.Task;
     }
 
+    // Is this cached token something we may hand out? Both halves have caused a stuck popup: a token is
+    // stale five minutes before its own expiry, and a token from a superseded load belongs to a page
+    // that is no longer there - its account may not even be signed in any more.
+    internal static bool Usable(Captured captured, long epoch, DateTimeOffset now) =>
+        captured.Epoch == epoch && now < captured.Expires - TimeSpan.FromMinutes(5);
+
+    // Did this capture answer the wait, or was it already there when the wait began? A wait started
+    // because the cache had nothing usable must not be settled by that same nothing.
+    internal static bool Answers(long capturedSeq, long sinceSeq) => capturedSeq > sinceSeq;
+
     void Load()
     {
+        tokenEpoch++;
         capturedSinceNavigate = false;
         unload.CancelAndResume();
         view.CoreWebView2.Navigate(owaUrl);
@@ -200,7 +222,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         pending.Clear();
         promptTimer?.Stop();
         giveUpTimer?.Stop();
-        foreach (var w in waits) w.TrySetException(new UserFacingException(message));
+        foreach (var w in waits) w.Wait.TrySetException(new UserFacingException(message));
     }
 
     public async Task SwitchAccountAsync()
@@ -243,13 +265,15 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         // reason to refuse. This is how the real audience identifiers get collected from a live tenant.
         if (TraceOrigins && claims is { } c && M365Origins.AudienceFor(resource, c.Audiences) is var match && match != M365Origins.AudienceMatch.Matches)
             Debug.WriteLine($"Read a {resource} token whose audience is {c.Audience ?? "(none)"} ({match}).");
-        tokens[resource] = (auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45));
+        var captured = new Captured(auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45), tokenEpoch, ++captureSeq);
+        tokens[resource] = captured;
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
-        if (pending.Remove(resource, out var waiting))
+        if (pending.TryGetValue(resource, out var waiting) && Answers(captured.Seq, waiting.SinceSeq))
         {
+            pending.Remove(resource);
             if (pending.Count == 0) Unload();
-            waiting.TrySetResult(auth);
+            waiting.Wait.TrySetResult(auth);
         }
     }
 
