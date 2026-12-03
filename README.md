@@ -116,6 +116,31 @@ The WebView2 profile (cookies, sign-in state) is stored separately in `%LOCALAPP
 - Some sign-in or Conditional Access scenarios may not complete promptly. The app shows sign-in when silent sign-in stalls, and reports when a requested service's token cannot be obtained.
 - People photos load asynchronously; some people may have no photo. Recent people can take longer to load than Top or Search.
 
+### What this means for your organization
+
+Worth reading before installing this on a managed device, and worth mentioning to whoever looks after
+your Microsoft 365 tenant. None of this is a secret or a trick; it's the design, written down.
+
+- **It signs in as Outlook on the web, not as a registered app.** There is no enterprise application in
+  Entra ID for this, no consent grant, and nothing for an admin to approve, block, or revoke. That is what
+  makes it work without a tenant registration, and it is also why app-based Conditional Access policies,
+  consent grants and sign-in reviews have nothing to distinguish it from the real Outlook on the web.
+  An admin revoking the user's sessions does end this one, once the captured access token expires, which
+  is about an hour; there is no app consent for them to withdraw instead.
+- **The token it uses is the one Outlook itself uses**, not a narrow calendar-only permission. That's why the
+  People app can read your org chart without a second sign-in. It can see no more than the signed-in user can
+  in Outlook on the web.
+- **The session lives in its own WebView2 profile** under `%LOCALAPPDATA%`, not in your Edge profile. Nothing
+  that watches the browser sees this one: no browser DLP, no extension, and none of the Intune MAM protection
+  that applies to Edge or Outlook. The folder holds your sign-in state until you switch accounts or delete it.
+- **Tokens stay in memory** and the sign-in state stays in that per-user folder. There is no telemetry: the
+  app contacts Microsoft for your data, and GitHub once at startup and once when you ask, to check for a new
+  release.
+
+If your organization forbids unmanaged access to mail, or requires that every client be registered and
+auditable, this app does not fit that policy, and it is not trying to evade it: install it knowing that, or
+don't install it.
+
 ## Requirements
 
 - Windows 10 or 11
