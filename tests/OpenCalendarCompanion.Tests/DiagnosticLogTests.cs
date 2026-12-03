@@ -51,6 +51,26 @@ public class DiagnosticLogTests : IDisposable
     }
 
     [Fact]
+    public void OneSessionGetsOneBannerHoweverManyPartsOpenTheLog()
+    {
+        // The token capture, the popup's bridge and the calendar source each hold a log. The file is one
+        // session's record, so it may not start with three banners claiming to be three sessions.
+        File.WriteAllText(Path.Combine(folder, DiagnosticLog.MarkerFileName), "");
+        var first = new DiagnosticLog(folder);
+        var second = new DiagnosticLog(folder);
+        var third = new DiagnosticLog(folder);
+        first.Line("load 1: navigating");
+        second.Line("ignored a web message");
+        third.Line("read 3 events");
+
+        var written = File.ReadAllText(TraceFile);
+        Assert.Equal(1, written.Split("diagnostics on at").Length - 1);
+        Assert.Contains("load 1: navigating", written);
+        Assert.Contains("ignored a web message", written);
+        Assert.Contains("read 3 events", written);
+    }
+
+    [Fact]
     public void TheEnvironmentSwitchStillWorksWithoutAFile()
     {
         Environment.SetEnvironmentVariable(DiagnosticLog.EnvVar, "1");

@@ -59,6 +59,10 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             }
             catch (HttpRequestException) { failed.Add(calendar.Name); }
         }
+        // A count, never a subject: this is the line that says the sign-in worked, which is otherwise only
+        // visible on a screen somebody has to be sitting in front of.
+        log.Line($"Read {events.Count} events from {new Uri(tokens.Host).Authority} across {calendars.Count} calendar(s), " +
+            $"{(failed.Count > 0 ? string.Join(", ", failed) + " failed" : "no calendar failed")}, together with {categories.Count} categories.");
         return new CalendarData(events, categories, calendars, failed);
     }
 

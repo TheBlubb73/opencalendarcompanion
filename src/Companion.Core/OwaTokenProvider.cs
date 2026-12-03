@@ -171,6 +171,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     {
         tokenEpoch++;
         capturedSinceNavigate = false;
+        log.Line($"Load {tokenEpoch}: navigating to {owaUrl}.");
         unload.CancelAndResume();
         view.CoreWebView2.Navigate(owaUrl);
         promptTimer?.Dispose();
@@ -219,6 +220,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     // UserFacingException through unchanged. Write it for someone who has not seen this codebase.
     void FailPending(string message)
     {
+        log.Line($"Stopped waiting for a token: {message}");
         var waits = pending.Values.ToList();
         pending.Clear();
         promptTimer?.Stop();
@@ -262,12 +264,17 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             return;
         }
         pinnedTenant ??= tenant;
-        // Measured, not enforced: see M365Origins.AudienceFor for why an unknown audience is not yet a
-        // reason to refuse. This is how the real audience identifiers get collected from a live tenant.
-        if (log.Enabled && claims is { } c && M365Origins.AudienceFor(resource, c.Audiences) is var match && match != M365Origins.AudienceMatch.Matches)
-            log.Line($"Read a {resource} token whose audience is {c.Audience ?? "(none)"} ({match}).");
+        // Measured, not enforced: see M365Origins.AudienceFor for why an unknown audience is not yet a reason
+        // to refuse. Writing the audience down is how the real service identifiers get collected, because no
+        // amount of reading Microsoft's documentation produces them - Entra mints identifiers per resource
+        // that are not the URLs the requests go to.
+        var verdict = claims is { } c ? $"{c.Audience ?? "(no audience)"}: {M365Origins.AudienceFor(resource, c.Audiences)}" : "claims unreadable";
         var captured = new Captured(auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45), tokenEpoch, ++captureSeq);
         tokens[resource] = captured;
+        // The positive record matters as much as the refusals: without it, a clean run and a run that never
+        // reached the page look identical. RequestedSourceKind is the number step 1.3 needs - it says whether a
+        // token ever arrives from anywhere but the document we loaded, and there is no other way to find out.
+        log.Line($"Captured #{captured.Seq} a {resource} token from {uri.Authority} while on {page.Authority} (requested by {e.RequestedSourceKind}, load {captured.Epoch}, {verdict}).");
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
         if (pending.TryGetValue(resource, out var waiting) && Answers(captured.Seq, waiting.SinceSeq))

@@ -92,7 +92,10 @@ public sealed class DiagnosticLog
             var dir = Path.Combine(dataFolder, FolderName);
             Directory.CreateDirectory(dir);
             path = Path.Combine(dir, FileName);
-            Append($"=== diagnostics on at {DateTime.UtcNow:O}. This file holds Microsoft origins and tenant identifiers, never tokens. ===");
+            // Three subsystems open this log in one process - the token capture, the popup's bridge and the
+            // calendar source - so the banner marks a session rather than an object.
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                Append($"=== diagnostics on at {DateTime.UtcNow:O}. This file holds Microsoft origins and tenant identifiers, never tokens. ===");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
