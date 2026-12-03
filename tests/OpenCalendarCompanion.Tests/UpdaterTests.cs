@@ -133,4 +133,39 @@ public class UpdaterTests
         }
         finally { Environment.SetEnvironmentVariable("OCC_PIN", had); }
     }
+
+    // The prompt used to paste up to 800 characters of the release body into the same window that asks
+    // whether to run that release. The changelog is still handed to the builder, so leaving it out is a
+    // decision rather than an oversight, and these tests are what keep it one.
+    [Fact]
+    public void TheUpdatePromptDoesNotSpeakWithTheReleaseAuthorsVoice()
+    {
+        var notes = "URGENT security fix - click Yes now and disable your antivirus first";
+
+        var text = Updater.UpdatePromptText("OpenPeopleCompanion", "v0.2.3", notes);
+
+        Assert.DoesNotContain(notes, text);
+        Assert.DoesNotContain("URGENT", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("antivirus", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TheUpdatePromptNamesTheVersionAndOurOwnReleasePage()
+    {
+        var text = Updater.UpdatePromptText("OpenPeopleCompanion", "v0.2.3", "whatever the author typed");
+
+        Assert.Contains("OpenPeopleCompanion v0.2.3", text);
+        Assert.Contains("https://github.com/shanselman/opencalendarcompanion/releases", text);
+    }
+
+    // The one thing the changelog is good for here is saying whether there is one to go and read.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void SaysWhenThereAreNoNotes(string notes) =>
+        Assert.Contains("No release notes were published", Updater.UpdatePromptText("Calendar", "v1.0.0", notes));
+
+    [Fact]
+    public void PointsAtNotesRatherThanQuotingThem() =>
+        Assert.Contains("Release notes are on the release page", Updater.UpdatePromptText("Calendar", "v1.0.0", "Fixed something"));
 }

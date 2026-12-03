@@ -53,8 +53,11 @@ static class Updater
             return key?.GetValue("DisableUpdateCheck") is int value && value != 0;
         });
 
+    const string RepoOwner = "shanselman";
+    const string RepoName = "opencalendarcompanion";
+
     internal static UpdatumManager CreateManager(AppInfo app, Architecture architecture) =>
-        new("shanselman", "opencalendarcompanion", app.Resources.GetName().Version)
+        new(RepoOwner, RepoName, app.Resources.GetName().Version)
         {
             FetchOnlyLatestRelease = true,
             AssetRegexPattern = architecture switch
@@ -66,6 +69,21 @@ static class Updater
             AssetExtensionFilter = ".zip",
             InstallUpdateSingleFileExecutableName = app.Id,
         };
+
+    // The text of the update prompt, built from what we control. The changelog arrives here and is
+    // deliberately not rendered: it is free text from whoever can publish a release, displayed inside a
+    // window that looks like it came from us, one keystroke from running that release on this machine.
+    // Reading it first stays possible - it is on the release page, whose address we build ourselves rather
+    // than take from the API response - but the author does not get to speak inside our prompt.
+    internal static string UpdatePromptText(string appName, string tag, string changelog)
+    {
+        var releaseUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
+        var notes = string.IsNullOrWhiteSpace(changelog)
+            ? "No release notes were published for this version."
+            : "Release notes are on the release page, not in this box. They are text written by whoever\n" +
+              "published this update, and this window is where you decide whether to trust them.";
+        return $"{appName} {tag} is available.\n\n{notes}\n\n{releaseUrl}\n\nUpdate and restart now?";
+    }
 
     internal static void ValidateArchive(string path)
     {
@@ -138,9 +156,8 @@ static class Updater
                 return;
             }
             var tag = manager.LatestRelease?.TagName ?? "a new version";
-            var notes = manager.GetChangelog(true) ?? "";
-            if (notes.Length > 800) notes = notes[..800] + "…";
-            var answer = Prompt($"{app.Name} {tag} is available.\n\n{notes}\n\nUpdate and restart now?",
+            // The changelog is measured and passed on purpose, and deliberately not shown: see UpdatePromptText.
+            var answer = Prompt(UpdatePromptText(app.Name, tag, manager.GetChangelog(true) ?? ""),
                 "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (answer != DialogResult.Yes) return;
             installing = true;
