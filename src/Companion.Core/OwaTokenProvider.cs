@@ -169,6 +169,13 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     // because the cache had nothing usable must not be settled by that same nothing.
     internal static bool Answers(long capturedSeq, long sinceSeq) => capturedSeq > sinceSeq;
 
+    // The audience rule, stated once so it can be read once: a token proven to belong to a different one of
+    // our services is refused; a token whose audience we cannot recognise is not. The second half is what
+    // keeps sign-in working - see M365Origins.AudienceFor - and it is why the plan's open decision on this
+    // ("reject outright, recommended") was answered with neither: rejecting unrecognised audiences was
+    // written down as the safe choice before anyone knew how many tokens carry an identifier we cannot name.
+    internal static bool Refuses(M365Origins.AudienceMatch match) => match == M365Origins.AudienceMatch.Contradicts;
+
     void Load()
     {
         tokenEpoch++;
@@ -266,11 +273,20 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             return;
         }
         pinnedTenant ??= tenant;
-        // Measured, not enforced: see M365Origins.AudienceFor for why an unknown audience is not yet a reason
-        // to refuse. Writing the audience down is how the real service identifiers get collected, because no
-        // amount of reading Microsoft's documentation produces them - Entra mints identifiers per resource
-        // that are not the URLs the requests go to.
-        var verdict = claims is { } c ? $"{c.Audience ?? "(no audience)"}: {M365Origins.AudienceFor(resource, c.Audiences)}" : "claims unreadable";
+        // One audience verdict is a reason to refuse, and it is now the measured one: an audience naming a
+        // different one of our services means this token was minted for that service and would be replayed
+        // here. Unknown stays accepted - see M365Origins.AudienceFor for why the identifiers Entra mints
+        // cannot be enumerated from here, and why guessing wrong there means an app that no longer signs in.
+        var audience = claims?.Audience;
+        var match = claims is { } c ? M365Origins.AudienceFor(resource, c.Audiences) : M365Origins.AudienceMatch.Unknown;
+        if (Refuses(match))
+        {
+            log.Line($"Refused a {resource} token: its audience {audience ?? "(no audience)"} belongs to another service.");
+            return;
+        }
+        // Writing the audience down is how the remaining real service identifiers get collected, because no
+        // amount of reading Microsoft's documentation produces them.
+        var verdict = claims is null ? "claims unreadable" : $"{audience ?? "(no audience)"}: {match}";
         var captured = new Captured(auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45), tokenEpoch, ++captureSeq);
         tokens[resource] = captured;
         // The positive record matters as much as the refusals: without it, a clean run and a run that never
