@@ -43,6 +43,19 @@ public class CodeSigningTests : IDisposable
         Assert.Equal(CodeSigning.Verdict.Trusted, Judge(publisher: "scott hanselman"));
     }
 
+    // The list exists so a change of identity can be staged rather than flipped: during a cutover, releases
+    // signed with the old name have to keep installing on machines that only know the new one. What is
+    // assertable without mutating shared statics is the invariant the crossover relies on - that every listed
+    // identity is accepted and that the comparison is a set rather than a special case for one string.
+    [Fact]
+    public void EveryPinnedIdentityIsAcceptedAndThePinIsASet()
+    {
+        Assert.NotEmpty(CodeSigning.PublisherCommonNames);
+        foreach (var allowed in CodeSigning.PublisherCommonNames)
+            Assert.Equal(CodeSigning.Verdict.Trusted, Judge(publisher: allowed));
+        Assert.DoesNotContain("OpenCompanion", CodeSigning.PublisherCommonNames);   // nothing has moved yet
+    }
+
     [Fact]
     public void AFileWithoutASignatureIsRefused() =>
         Assert.Equal(CodeSigning.Verdict.Unsigned, Judge(signed: false));

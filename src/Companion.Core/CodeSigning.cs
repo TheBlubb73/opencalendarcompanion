@@ -28,14 +28,22 @@ namespace Companion;
 // says the same name.
 static class CodeSigning
 {
-    // The identity the releases are signed with, measured on the shipped OpenCompanion-v0.2.1-win-x64.zip:
+    // The identities releases are signed with, measured on the shipped OpenCompanion-v0.2.1-win-x64.zip:
     // Subject CN=Scott Hanselman, O=Scott Hanselman, L=Forest Grove, S=Oregon, C=US, issued by
     // "Microsoft ID Verified CS AOC CA 04" under "Microsoft ID Verified Code Signing PCA 2021".
     //
-    // This is an individual's name, from Azure Trusted Signing with a personally verified identity. If the
-    // signing profile ever moves to an organisation, this constant and the anchor below are the two lines to
-    // change - and until they do, a release signed under any other name is refused here, which is the point.
-    internal const string PublisherCommonName = "Scott Hanselman";
+    // A list rather than one name, so that moving to a different identity is a one-line change here instead of
+    // a change to the comparison too: during a cutover both names have to be trusted at once, because the app
+    // that knows the new name must reach machines that still receive releases signed with the old one. An
+    // organisation identity from the same service chains to the same root, so this list is the only thing
+    // that has to widen.
+    //
+    // Today it holds an individual's name, from Azure Trusted Signing with a personally verified identity.
+    // Until it is changed, a release signed under any other name is refused here, which is the point.
+    internal static readonly string[] PublisherCommonNames = ["Scott Hanselman"];
+
+    // Kept for callers that want the current identity (tests, and the diagnostic line that names it).
+    internal static string PublisherCommonName => PublisherCommonNames[0];
 
     // The root the chain has to reach: Microsoft's identity-verification root, not any root in the machine's
     // store. Without this, "the publisher name matches" would also be satisfied by a self-signed certificate
@@ -78,9 +86,10 @@ static class CodeSigning
         if (!hasSignature) return Verdict.Unsigned;
         if (revoked) return Verdict.Revoked;
         if (string.IsNullOrWhiteSpace(publisher)) return Verdict.WrongPublisher;
-        // Exact name, not a prefix or a substring: "Scott Hanselman" must not be satisfied by
+        // Exact names, not prefixes or substrings: "Scott Hanselman" must not be satisfied by
         // "Scott Hanselman Ltd Impersonation" or by a CA willing to issue for a longer string.
-        if (!string.Equals(publisher, PublisherCommonName, StringComparison.OrdinalIgnoreCase)) return Verdict.WrongPublisher;
+        if (!PublisherCommonNames.Any(allowed => string.Equals(publisher, allowed, StringComparison.OrdinalIgnoreCase)))
+            return Verdict.WrongPublisher;
         var reached = chainNames.Any(name => TrustAnchorCommonNames.Any(anchor =>
             string.Equals(name, anchor, StringComparison.OrdinalIgnoreCase)));
         if (!reached) return Verdict.UntrustedChain;
