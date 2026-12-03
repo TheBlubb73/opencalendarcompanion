@@ -1,28 +1,29 @@
 namespace Companion;
 
-// The Microsoft 365 origins this app is willing to talk to, and the only origins its sign-in
-// WebView is allowed to load.
+// Where this app is willing to take a token from, and where its sign-in WebView is allowed to go.
 //
-// We read the Authorization headers that Outlook on the web sends to its own services, but the
-// WebView that sends them can load more than Outlook: sign-in redirects, third-party add-ins, and
-// anything the user clicks in the sign-in window. Before this list existed, every request that
-// carried a bearer token was taken as an Outlook token and its origin became the base URL for all
-// later calendar, people and photo requests - so one unrelated origin could redirect the signed-in
-// user's data to itself. Anything not listed here is ignored, not guessed at.
+// We read the Authorization headers that Outlook on the web sends to its own services. Which of those
+// headers are ours used to be decided by "did anything at all send a bearer token", which meant one
+// request from an unrelated frame could hand us somebody else's credential and, worse, make that
+// origin the base URL for every calendar, people and photo request that followed.
+//
+// The rule now needs both ends to be known: the page we loaded must itself be a known Outlook origin
+// - which only holds because the WebView pins its own navigation - and the request must be addressed to
+// a known Outlook host. Nothing at all is read while the document is still a sign-in page.
+//
+// The lists below are not the trust decision on their own - the pinning in OwaTokenProvider is what
+// gives the page origin its meaning. They are (a) the origins the sign-in WebView may load and (b) the
+// two cross-origin services we call by name.
 public static class M365Origins
 {
-    // Outlook on the web is moving from outlook.office.com to outlook.cloud.microsoft; both are in
-    // use today, and the tests pin both. outlook.office365.com covers tenants that only use it.
+    // Outlook on the web entry points, in both current host names.
     static readonly string[] Outlook = ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"];
 
-    static readonly string[] Graph = ["graph.microsoft.com"];
-
-    static readonly string[] Presence = ["presence.teams.microsoft.com"];
-
     // Microsoft sign-in hosts. The hidden WebView has to reach these, or a tenant that needs MFA, a
-    // consent prompt or a conditional-access hop can never finish signing in. Short on purpose, and
-    // every entry needs a real sign-in flow behind it: a page loaded from here is a page we will
-    // later trust, so this list is the root of that trust.
+    // consent prompt or a conditional-access hop can never finish signing in. Allowed to load, but not
+    // trusted for tokens - Classify reads nothing until an Outlook page is up. Short on purpose:
+    // cancelling everything else is what keeps this window from becoming an attacker's page, so a new
+    // sign-in host has to earn its place with a real flow behind it.
     static readonly string[] SignIn =
     [
         "login.microsoftonline.com",
@@ -32,40 +33,52 @@ public static class M365Origins
         "account.live.com",
     ];
 
-    // TODO(security-hardening 1.1): non-commercial clouds are deliberately absent. GCC, GCC High,
-    // DoD and 21Vianet use different Outlook and Graph hosts and must be confirmed against a live
-    // tenant before being added - a wrong guess here is either a hole or a cloud that can't sign in.
-    // Until then those tenants see the "that service isn't available" state, and OCC_DEVTOOLS=1
-    // traces the origin we rejected so the host can be reported.
+    // Called by name rather than by origin, because Graph is not same-origin with Outlook. Commercial
+    // cloud only: GCC High, DoD and 21Vianet use other hosts and are out of scope by decision.
+    static readonly string[] Graph = ["graph.microsoft.com"];
 
-    public static bool IsApiOrigin(Uri uri) => On(uri, Outlook);
+    // Captured but not yet used by any caller; kept for presence in the People UI. See
+    // docs/security-hardening-plan.md, decision 3.
+    static readonly string[] Presence = ["presence.teams.microsoft.com"];
 
-    public static bool IsGraphOrigin(Uri uri) => On(uri, Graph);
-
-    public static bool IsPresenceOrigin(Uri uri) => On(uri, Presence);
-
-    // What the sign-in WebView may load. Cancelling everything else is what makes "trust the origin
-    // of the page we loaded" a safe rule further down: if the page cannot leave this set, no
-    // third-party document can ever become that origin. Only about: is allowed outside the list,
-    // because we navigate the view there ourselves to release Outlook's memory. Every other scheme
-    // - file:, data:, javascript: - is cancelled rather than reasoned about.
+    // What the sign-in WebView may load in its top frame. Cancelling everything else is what makes
+    // the page origin a trust anchor: if the page cannot leave this set, no third-party document can
+    // ever become it. Only about: is allowed outside the list, because we navigate the view there
+    // ourselves to release Outlook's memory. Every other scheme - file:, data:, javascript: - is
+    // cancelled rather than reasoned about.
     public static bool MayNavigate(Uri uri) => uri.Scheme == "about" || On(uri, Outlook) || On(uri, SignIn);
 
-    // The resource a request is carrying a token for, or null for an origin we don't know. The null
-    // case is the point: callers must ignore the request rather than assume it was meant for us.
-    public static string? Classify(Uri uri) =>
-        IsGraphOrigin(uri) ? TokenResource.Graph :
-        IsPresenceOrigin(uri) ? TokenResource.Presence :
-        IsApiOrigin(uri) ? TokenResource.Outlook :
-        null;
+    // The resource a bearer token in this request is meant for, or null if it is not meant for us.
+    // The null case is the point: callers must ignore the request rather than assume it is ours.
+    //
+    // Two conditions, not one. The request must be addressed to a known Outlook host, and the page we
+    // loaded must be one too. The second half is what stops us reading tokens during the sign-in
+    // handshake, when the document is still a login page, and it is what makes the navigation pinning
+    // load-bearing rather than decorative.
+    //
+    // The two hosts need not be the same host. Outlook on the web is mid-migration from
+    // outlook.office.com to outlook.cloud.microsoft, and a page on one may call the other; insisting
+    // on same-origin would break those tenants for a benefit we already get from the pair check, since
+    // neither side can be an origin we don't know.
+    public static string? Classify(Uri request, Uri pageOrigin)
+    {
+        // Nothing is read until an Outlook page is loaded. Whatever the WebView sends during the
+        // sign-in handshake is meant for the handshake, and a page we have not pinned is no anchor.
+        if (!On(pageOrigin, Outlook)) return null;
+        if (On(request, Graph)) return TokenResource.Graph;
+        if (On(request, Presence)) return TokenResource.Presence;
+        return On(request, Outlook) ? TokenResource.Outlook : null;
+    }
 
-    // The authority to use as the API base URL, or null when the origin isn't one we'll talk to.
-    public static string? ApiBaseFor(Uri uri) => IsApiOrigin(uri) ? uri.GetLeftPart(UriPartial.Authority) : null;
+    // The authority to use as the Outlook API base URL, or null when we would be sending our token to
+    // an origin we have not agreed to. Never an origin merely observed in traffic.
+    public static string? ApiBaseFor(Uri request, Uri pageOrigin) =>
+        On(pageOrigin, Outlook) && On(request, Outlook) ? request.GetLeftPart(UriPartial.Authority) : null;
 
     // Exact host, or a subdomain of a listed host. The dot is required, so "outlook.office.com"
     // matches "mail.outlook.office.com" but never "outlook.office.com.evil.test" or
-    // "notoutlook.office.com". Only https: a bearer token never travels in clear. Uri normalises
-    // the scheme to lowercase, so "HTTPS://..." is covered too.
+    // "notoutlook.office.com". https only: a bearer token never travels in clear, and Uri normalises
+    // the scheme to lowercase so "HTTPS://..." is covered too.
     static bool On(Uri uri, string[] hosts) =>
         uri.Scheme == "https" && hosts.Any(h =>
             uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase) ||

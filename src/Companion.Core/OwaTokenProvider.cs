@@ -126,6 +126,12 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 
     public string Host { get; private set; } = "https://outlook.office.com";
 
+    // What the sign-in WebView has loaded right now. NavigationStarting guarantees this is one of our
+    // own origins, which is the only reason it can act as a trust anchor. While the view sits on
+    // about:blank - between loads, after Unload - the configured Outlook URL stands in.
+    Uri PageOrigin => Uri.TryCreate(view.CoreWebView2?.Source, UriKind.Absolute, out var src) && src.Scheme == "https"
+        ? src : new Uri(owaUrl);
+
     public void Invalidate(string resource = TokenResource.Outlook) => tokens.Remove(resource);
 
     public Task<string> GetTokenAsync(string resource = TokenResource.Outlook)
@@ -213,15 +219,17 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) auth = "Bearer " + auth;
 
         var uri = new Uri(e.Request.Uri);
-        var resource = M365Origins.Classify(uri);
+        var page = PageOrigin;
+        var resource = M365Origins.Classify(uri, page);
         if (resource == null)
         {
-            // Not an origin we recognise: keep the token out of the cache and leave Host alone.
-            if (TraceOrigins) Debug.WriteLine($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; not a known Microsoft 365 API origin.");
+            // A bearer token addressed to an origin other than the page we loaded is not ours: keep it
+            // out of the cache and leave Host alone.
+            if (TraceOrigins) Debug.WriteLine($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; we have {page.GetLeftPart(UriPartial.Authority)} loaded.");
             return;
         }
         tokens[resource] = (auth, ReadExpiry(auth) ?? DateTimeOffset.UtcNow.AddMinutes(45));
-        if (M365Origins.ApiBaseFor(uri) is { } api) Host = api;
+        if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
         if (pending.Remove(resource, out var waiting))
         {

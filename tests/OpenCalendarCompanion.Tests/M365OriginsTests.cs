@@ -5,55 +5,74 @@ namespace OpenCalendarCompanion.Tests;
 
 public class M365OriginsTests
 {
-    [Theory]
-    [InlineData("https://outlook.office.com/api/v2.0/me/calendarview")]
-    [InlineData("https://outlook.office365.com/api/v2.0/me")]
-    [InlineData("https://outlook.cloud.microsoft/search/api/v1/suggestions")]
-    [InlineData("https://mail.outlook.office.com/owa/service.svc")]
-    [InlineData("HTTPS://outlook.office.com/api/v2.0/me")] // Uri lowercases the scheme
-    public void AcceptsKnownOutlookOrigins(string url) =>
-        Assert.True(M365Origins.IsApiOrigin(new Uri(url)));
+    const string OutlookPage = "https://outlook.office.com/calendar/view/day";
 
     [Theory]
-    // A suffix that merely starts with the real host.
-    [InlineData("https://outlook.office.com.evil.test/api")]
-    // A prefix that merely ends with the real host.
-    [InlineData("https://notoutlook.office.com/api")]
-    // The real host only somewhere inside the URL.
-    [InlineData("https://evil.test/?next=https://outlook.office.com/")]
-    // Credentials make evil.test the actual host.
-    [InlineData("https://outlook.office.com@evil.test/api")]
-    // Never take a token over plain http.
-    [InlineData("http://outlook.office.com/api/v2.0/me")]
-    [InlineData("https://graph.microsoft.com.evil.test/v1.0/me")]
-    [InlineData("https://evil.test/presence.teams.microsoft.com")]
-    public void RejectsOtherOrigins(string url)
+    [InlineData("https://outlook.office.com/api/v2.0/me/calendarview")]
+    [InlineData("https://outlook.office.com/search/api/v1/suggestions")]
+    [InlineData("https://outlook.office.com/PeopleGraphVx/v1.0/people/SMTP:a@b.test/fetchResizedPhoto/$value")]
+    public void TakesOutlookTokensFromAnOutlookPage(string url) =>
+        Assert.Equal(TokenResource.Outlook, M365Origins.Classify(new Uri(url), new Uri(OutlookPage)));
+
+    [Fact]
+    public void TakesGraphAndPresenceTokensByHostNameWhileOutlookIsLoaded()
     {
-        Assert.False(M365Origins.IsApiOrigin(new Uri(url)));
-        Assert.False(M365Origins.IsGraphOrigin(new Uri(url)));
-        Assert.False(M365Origins.IsPresenceOrigin(new Uri(url)));
-        Assert.Null(M365Origins.Classify(new Uri(url)));
+        var page = new Uri(OutlookPage);
+        Assert.Equal(TokenResource.Graph, M365Origins.Classify(new Uri("https://graph.microsoft.com/v1.0/me"), page));
+        Assert.Equal(TokenResource.Presence, M365Origins.Classify(new Uri("https://presence.teams.microsoft.com/v1/me/presence"), page));
+    }
+
+    // Outlook on the web is mid-migration between these two hosts and a page on one may call the
+    // other, so we accept the pair rather than insisting on one origin. Both sides are still hosts we
+    // chose; see the comment on Classify.
+    [Theory]
+    [InlineData("https://outlook.office.com/calendar/view/day", "https://outlook.cloud.microsoft/api/v2.0/me")]
+    [InlineData("https://outlook.cloud.microsoft/people/", "https://outlook.office365.com/api/v2.0/me")]
+    public void AcceptsTheKnownOutlookHostsTogetherDuringTheMigration(string page, string request) =>
+        Assert.Equal(TokenResource.Outlook, M365Origins.Classify(new Uri(request), new Uri(page)));
+
+    [Theory]
+    [InlineData("https://login.microsoftonline.com/common/oauth2/authorize")]
+    [InlineData("https://login.windows.net/tenant/oauth2/authorize")]
+    [InlineData("about:blank")]
+    public void ReadsNothingWhileADocumentWeDidNotPinIsLoaded(string page)
+    {
+        var p = new Uri(page);
+        Assert.Null(M365Origins.Classify(new Uri("https://outlook.office.com/api/v2.0/me"), p));
+        Assert.Null(M365Origins.Classify(new Uri("https://graph.microsoft.com/v1.0/me"), p));
+        Assert.Null(M365Origins.ApiBaseFor(new Uri("https://outlook.office.com/api/v2.0/me"), p));
     }
 
     [Theory]
-    [InlineData("https://outlook.office.com/api/v2.0/me", TokenResource.Outlook)]
-    [InlineData("https://graph.microsoft.com/v1.0/me", TokenResource.Graph)]
-    [InlineData("https://presence.teams.microsoft.com/v1/me/presence", TokenResource.Presence)]
-    public void ClassifiesKnownOrigins(string url, string expected) =>
-        Assert.Equal(expected, M365Origins.Classify(new Uri(url)));
+    // A suffix that merely starts with a real host.
+    [InlineData("https://outlook.office.com.evil.test/api")]
+    // A prefix that merely ends with a real host.
+    [InlineData("https://notoutlook.office.com/api")]
+    // Credentials make evil.test the actual host.
+    [InlineData("https://outlook.office.com@evil.test/api")]
+    // The real host only somewhere inside the URL.
+    [InlineData("https://evil.test/?next=https://outlook.office.com/api/v2.0/me")]
+    // Never a token over plain http.
+    [InlineData("http://outlook.office.com/api/v2.0/me")]
+    [InlineData("https://graph.microsoft.com.evil.test/v1.0/me")]
+    [InlineData("https://evil.test/presence.teams.microsoft.com")]
+    public void IgnoresTokensAddressedToAnyOtherOrigin(string url) =>
+        Assert.Null(M365Origins.Classify(new Uri(url), new Uri(OutlookPage)));
 
+    // The page is the anchor, so it has to be trustworthy too. This cannot happen while NavigationStarting
+    // pins the WebView, and that is exactly why the pinning is load-bearing rather than decorative.
     [Fact]
-    public void ClassifiesAnUnknownOriginAsNothing() =>
-        Assert.Null(M365Origins.Classify(new Uri("https://login.example.org/common/oauth2/token")));
+    public void IgnoresEverythingWhenTheLoadedPageIsNotOurs()
+    {
+        var evil = new Uri("https://evil.test/phishing");
+        Assert.Null(M365Origins.Classify(new Uri("https://outlook.office.com/api/v2.0/me"), evil));
+        Assert.Null(M365Origins.ApiBaseFor(new Uri("https://outlook.office.com/api/v2.0/me"), evil));
+    }
 
     [Fact]
     public void ApiBaseIsTheOriginWithoutPathOrQuery() =>
         Assert.Equal("https://outlook.office.com",
-            M365Origins.ApiBaseFor(new Uri("https://outlook.office.com/api/v2.0/me/calendarview?startDateTime=2026-05-04T00:00:00")));
-
-    [Fact]
-    public void ApiBaseIsRefusedForAnUnknownOrigin() =>
-        Assert.Null(M365Origins.ApiBaseFor(new Uri("https://outlook.office.com.evil.test/api/v2.0/me")));
+            M365Origins.ApiBaseFor(new Uri("https://outlook.office.com/api/v2.0/me/calendarview?startDateTime=2026-05-04T00:00:00"), new Uri(OutlookPage)));
 
     [Theory]
     // The app's own entry points.
@@ -76,4 +95,12 @@ public class M365OriginsTests
     [InlineData("javascript:alert(1)", false)]
     public void SignInWindowNavigatesOnlyWhereWeAllowIt(string url, bool allowed) =>
         Assert.Equal(allowed, M365Origins.MayNavigate(new Uri(url)));
+
+    // Uri lowercases the scheme, so an uppercase one is not a way past the checks.
+    [Fact]
+    public void SchemesAreComparedWithoutCase()
+    {
+        Assert.True(M365Origins.MayNavigate(new Uri("HTTPS://outlook.office.com/calendar/")));
+        Assert.Equal(TokenResource.Outlook, M365Origins.Classify(new Uri("HTTPS://outlook.office.com/api/v2.0/me"), new Uri(OutlookPage)));
+    }
 }
