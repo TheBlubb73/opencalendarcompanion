@@ -200,7 +200,7 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
         Action<OrgProgress>? progress = null, CancellationToken ct = default)
     {
         if (maxManagerLevels is < 1 or > MaxManagerLevels) throw new ArgumentOutOfRangeException(nameof(maxManagerLevels));
-        var person = await GetUserAsync(key, ct) ?? throw new InvalidOperationException("That person isn't in your organization's directory.");
+        var person = await GetUserAsync(key, ct) ?? throw new UserFacingException("That person isn't in your organization's directory.");
         if (person.Id == null) throw new InvalidOperationException("This directory entry has no user ID.");
         progress?.Invoke(new OrgProgress("person", Person: person));
         async Task<List<Person>> LoadReportsAsync(string id, string stage)

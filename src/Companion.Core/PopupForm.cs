@@ -436,7 +436,13 @@ public sealed partial class PopupForm : Form
     {
         var id = m.TryGetProperty("id", out var v) ? v.GetInt32() : 0;
         try { Post(new { type = "data", id, data = await work() }); }
-        catch (Exception ex) { Post(new { type = "error", id, message = ex.Message }); }
+        catch (Exception ex)
+        {
+            // The page shows this string, so it gets a sentence a person can act on rather than our
+            // exception text; the detail is kept where a developer can still see it.
+            Debug.WriteLine(ex);
+            Post(new { type = "error", id, message = FriendlyError.Message(ex) });
+        }
     }
 
     public static void Join(string url)

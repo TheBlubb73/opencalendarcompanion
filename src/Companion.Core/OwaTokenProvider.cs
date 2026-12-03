@@ -192,13 +192,15 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         unload.BeginUnload();
     }
 
+    // Whatever is passed here is the sentence the user reads, word for word: FriendlyError lets only a
+    // UserFacingException through unchanged. Write it for someone who has not seen this codebase.
     void FailPending(string message)
     {
         var waits = pending.Values.ToList();
         pending.Clear();
         promptTimer?.Stop();
         giveUpTimer?.Stop();
-        foreach (var w in waits) w.TrySetException(new InvalidOperationException(message));
+        foreach (var w in waits) w.TrySetException(new UserFacingException(message));
     }
 
     public async Task SwitchAccountAsync()
