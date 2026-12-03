@@ -17,6 +17,7 @@ public sealed partial class PopupForm : Form
     const int PopupWidth = 420, PopupHeight = 720;
     static readonly TimeSpan IdleSuspendDelay = TimeSpan.FromSeconds(3);
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    static readonly bool TraceBridge = Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
 
     readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(0x1F, 0x1F, 0x1F) };
     readonly AppInfo app;
@@ -198,6 +199,12 @@ public sealed partial class PopupForm : Form
         cw.Settings.AreDevToolsEnabled = Debugger.IsAttached || Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
         cw.Settings.IsZoomControlEnabled = false;
         cw.WebMessageReceived += OnMessage;
+        // The bridge can shell-open URLs, write the clipboard and ask Microsoft for the user's data.
+        // Accepting commands only from the document we serve is what keeps that from being a general
+        // remote-control interface, and the navigation pin is what gives it meaning: one navigation
+        // away would put somebody else's document in a position to issue those commands.
+        cw.NavigationStarting += (_, e) => e.Cancel = !IsOwnDocument(e.Uri, app.VirtualHost);
+        cw.FrameNavigationStarting += (_, e) => e.Cancel = true; // the UI has no frames; a frame is just a second document that can post
         cw.NewWindowRequested += (_, e) => { e.Handled = true; OpenUrl(e.Uri); };
         cw.NavigationCompleted += (_, _) =>
         {
@@ -371,8 +378,23 @@ public sealed partial class PopupForm : Form
     public static string Str(JsonElement m, string name) =>
         m.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
+    // The popup serves exactly one origin, and only documents from that origin may drive the app.
+    // Compared by authority rather than by prefix, so neither "app.x.evil.test" nor the credential trick
+    // "app.x@evil.test" qualifies.
+    internal static bool IsOwnDocument(string? url, string virtualHost) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+        && uri.Authority.Equals(virtualHost, StringComparison.OrdinalIgnoreCase);
+
     async void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsOwnDocument(e.Source, app.VirtualHost))
+        {
+            // Loud in the debugger and under OCC_DEVTOOLS, silent otherwise: if a WebView2 version ever
+            // reports Source differently than we expect, the app would look dead rather than odd.
+            if (TraceBridge) Debug.WriteLine($"Ignored a web message from {e.Source}.");
+            return;
+        }
         using var doc = JsonDocument.Parse(e.WebMessageAsJson);
         var m = doc.RootElement;
         var type = Str(m, "type");
