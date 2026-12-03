@@ -205,7 +205,10 @@ public sealed partial class PopupForm : Form
         // away would put somebody else's document in a position to issue those commands.
         cw.NavigationStarting += (_, e) => e.Cancel = !IsOwnDocument(e.Uri, app.VirtualHost);
         cw.FrameNavigationStarting += (_, e) => e.Cancel = true; // the UI has no frames; a frame is just a second document that can post
-        cw.NewWindowRequested += (_, e) => { e.Handled = true; OpenUrl(e.Uri); };
+        // Nothing may reach the shell except through an explicit "open" or "join" message, so a window
+        // the UI never asked for is swallowed rather than launched. The UI opens no windows: no
+        // window.open, no target=_blank, no anchors. The token WebView already does exactly this.
+        cw.NewWindowRequested += (_, e) => e.Handled = true;
         cw.NavigationCompleted += (_, _) =>
         {
             Post(new { type = "dock", side = dock, autoHide, compact });
@@ -450,9 +453,15 @@ public sealed partial class PopupForm : Form
 
     public static void OpenUrl(string url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http" or "mailto" or "msteams")) return;
+        if (!IsOpenableUrl(url)) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
+
+    // Only schemes that mean "hand this to the app the user already chose". UseShellExecute hands
+    // whatever it is given to the shell, and the shell also understands file: and bare paths, so the
+    // scheme check is the only thing between a URL-shaped string and an executable.
+    internal static bool IsOpenableUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" or "mailto" or "msteams";
 
     protected override void WndProc(ref Message m)
     {
