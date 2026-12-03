@@ -54,4 +54,26 @@ public class M365OriginsTests
     [Fact]
     public void ApiBaseIsRefusedForAnUnknownOrigin() =>
         Assert.Null(M365Origins.ApiBaseFor(new Uri("https://outlook.office.com.evil.test/api/v2.0/me")));
+
+    [Theory]
+    // The app's own entry points.
+    [InlineData("https://outlook.office.com/calendar/view/day", true)]
+    [InlineData("https://outlook.office365.com/people/", true)]
+    [InlineData("https://outlook.cloud.microsoft/calendar/view/day", true)]
+    // Sign-in has to be reachable or MFA and conditional access can never complete.
+    [InlineData("https://login.microsoftonline.com/common/oauth2/authorize", true)]
+    [InlineData("https://login.windows.net/common/oauth2/authorize", true)]
+    [InlineData("https://login.microsoftonline.com/tenant-id/saml2", true)]
+    // What we navigate to ourselves to release Outlook's memory.
+    [InlineData("about:blank", true)]
+    // Everything else stays put, including schemes that carry no host.
+    [InlineData("https://evil.test/", false)]
+    [InlineData("https://outlook.office.com.evil.test/", false)]
+    [InlineData("https://login.microsoftonline.com.evil.test/", false)]
+    [InlineData("http://outlook.office.com/calendar/", false)]
+    [InlineData("file:///C:/Users/you/x.html", false)]
+    [InlineData("data:text/html,<script>alert(1)</script>", false)]
+    [InlineData("javascript:alert(1)", false)]
+    public void SignInWindowNavigatesOnlyWhereWeAllowIt(string url, bool allowed) =>
+        Assert.Equal(allowed, M365Origins.MayNavigate(new Uri(url)));
 }
