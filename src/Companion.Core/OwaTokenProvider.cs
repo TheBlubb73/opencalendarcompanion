@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -28,6 +29,9 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     // If OWA signed in but never called a service we're waiting for, stop waiting for it.
     static readonly TimeSpan UnavailableDelay = TimeSpan.FromSeconds(45);
     static readonly TimeSpan InitialSuspendDelay = TimeSpan.FromSeconds(2);
+    // Traces which origins we refused a token from (never the token itself) so a missing cloud host
+    // can be reported. Same switch that opens DevTools.
+    static readonly bool TraceOrigins = Environment.GetEnvironmentVariable("OCC_DEVTOOLS") == "1";
 
     readonly CoreWebView2Environment env;
     readonly string owaUrl;
@@ -198,9 +202,15 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) auth = "Bearer " + auth;
 
         var uri = new Uri(e.Request.Uri);
-        var resource = ResourceFor(uri);
+        var resource = M365Origins.Classify(uri);
+        if (resource == null)
+        {
+            // Not an origin we recognise: keep the token out of the cache and leave Host alone.
+            if (TraceOrigins) Debug.WriteLine($"Ignored an Authorization header sent to {uri.GetLeftPart(UriPartial.Authority)}; not a known Microsoft 365 API origin.");
+            return;
+        }
         tokens[resource] = (auth, ReadExpiry(auth) ?? DateTimeOffset.UtcNow.AddMinutes(45));
-        if (resource == TokenResource.Outlook) Host = uri.GetLeftPart(UriPartial.Authority);
+        if (M365Origins.ApiBaseFor(uri) is { } api) Host = api;
         capturedSinceNavigate = true;
         if (pending.Remove(resource, out var waiting))
         {
@@ -208,13 +218,6 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             waiting.TrySetResult(auth);
         }
     }
-
-    internal static string ResourceFor(Uri uri) => uri.Host.ToLowerInvariant() switch
-    {
-        "graph.microsoft.com" => TokenResource.Graph,
-        "presence.teams.microsoft.com" => TokenResource.Presence,
-        _ => TokenResource.Outlook,
-    };
 
     static DateTimeOffset? ReadExpiry(string bearer)
     {
