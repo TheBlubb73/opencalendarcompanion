@@ -35,8 +35,7 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     // runaway nextLink chain, not a feature limit: ~48 events a day for 42 days.
     const int MaxEvents = 2000;
 
-    static readonly HttpClient SharedHttp = new();
-    readonly HttpClient http = client ?? SharedHttp;
+    readonly HttpClient http = client ?? CompanionHttp.Shared;
 
     public Task<CalendarData> GetAsync(DateTime start, DateTime end, CancellationToken ct = default) =>
         GetAsync(start, end, [], ct);

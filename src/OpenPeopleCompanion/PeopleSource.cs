@@ -30,8 +30,7 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
     // A manager chain is walked one call per level and reports are listed a few at a time, so this is a
     // ceiling on runaway paging rather than a feature limit.
     const int MaxDirectoryPeople = 500;
-    static readonly HttpClient SharedHttp = new();
-    readonly HttpClient http = client ?? SharedHttp;
+    readonly HttpClient http = client ?? CompanionHttp.Shared;
     readonly ConcurrentDictionary<string, Task<string?>> photos = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, Task<Person?>> managers = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, Task<int?>> reportCounts = new(StringComparer.OrdinalIgnoreCase);
