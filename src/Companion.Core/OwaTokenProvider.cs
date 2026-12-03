@@ -111,7 +111,9 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             HideForm();
         }
         var cw = view.CoreWebView2;
-        foreach (var filter in new[] { "*/owa/service.svc*", "*/api/v2.0/*", "*/search/api/*", "https://graph.microsoft.com/*", "https://presence.teams.microsoft.com/*" })
+        // Every pattern here is anchored to a host M365Origins allows, so a request from anywhere else is
+        // never offered to OnRequest at all. See M365Origins.CaptureFilters for why the list lives there.
+        foreach (var filter in M365Origins.CaptureFilters())
             cw.AddWebResourceRequestedFilter(filter, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
         cw.WebResourceRequested += OnRequest;
         cw.NewWindowRequested += (_, e) => e.Handled = true;

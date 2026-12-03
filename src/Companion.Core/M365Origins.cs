@@ -86,6 +86,39 @@ public static class M365Origins
         return contradiction;
     }
 
+    // The URL patterns the WebView is asked to report requests for. This lives next to the host lists
+    // rather than as literals where the filter is registered, for two reasons. The list used to be
+    // host-free - "*/owa/service.svc*", "*/api/v2.0/*" - so whatever page the sign-in window ended up on
+    // could offer us its Authorization header, and Classify would refuse it only after we had looked at
+    // it. And a filter has to stay in step with the allowlists above: one broader than them inspects
+    // traffic it should never see, one narrower quietly stops the app working, and neither shows up in a
+    // test because both are WebView2 configuration.
+    //
+    // Both the bare host and its subdomains are listed, because that is what On() accepts: dropping the
+    // subdomain forms would narrow trust further than we decided, and a tenant whose Outlook is served
+    // from a regional host would stop getting tokens with nothing in the log to explain it. The wildcard
+    // sits in front of a dot, so "outlook.office.com.evil.test" still fails.
+    //
+    // The paths are the shapes that actually carry a token we use, as measured against a real tenant: the
+    // OWA service endpoint and the REST surface under /api/v2.0 for calendar, people and photos, plus the
+    // search endpoint. Graph and presence are called by name, so their whole host is theirs.
+    public static IReadOnlyList<string> CaptureFilters()
+    {
+        var filters = new List<string>();
+        foreach (var host in Outlook)
+            foreach (var path in new[] { "/owa/service.svc*", "/api/v2.0/*", "/search/api/*" })
+            {
+                filters.Add($"https://{host}{path}");
+                filters.Add($"https://*.{host}{path}");
+            }
+        foreach (var host in Graph.Concat(Presence))
+        {
+            filters.Add($"https://{host}/*");
+            filters.Add($"https://*.{host}/*");
+        }
+        return filters;
+    }
+
     // What the sign-in WebView may load in its top frame. Cancelling everything else is what makes
     // the page origin a trust anchor: if the page cannot leave this set, no third-party document can
     // ever become it. Only about: is allowed outside the list, because we navigate the view there
