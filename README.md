@@ -192,6 +192,13 @@ Environment variables for debugging:
 Update checks are not affected by any environment variable. The silent background check is skipped
 only while a debugger is attached; **Check for updates...** in the tray menu always works.
 
+## Security
+
+Found a way to get a token, a session, someone else's calendar, or code onto a machine running this?
+[SECURITY.md](SECURITY.md) says how to tell me privately and what I treat as most serious. For how the
+sign-in works and what that means for a tenant, see
+[What this means for your organization](#what-this-means-for-your-organization).
+
 ## License
 
 [MIT](LICENSE). This software is provided **as is, without warranty of any kind, express or implied**. See the license for details.
