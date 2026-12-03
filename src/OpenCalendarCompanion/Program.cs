@@ -15,7 +15,7 @@ static class Program
             "https://outlook.office.com/calendar/view/day", Keys.C, Assembly.GetExecutingAssembly(), SeasonalThemes: true) { CanDockTop = true };
         CompanionApp.Run(app, (popup, tokens) =>
         {
-            var source = new OutlookRestSource(tokens);
+            var source = new OutlookRestSource(tokens, diagnostics: DiagnosticLog.For(app));
             popup.AppMessage = async (type, m) =>
             {
                 switch (type)

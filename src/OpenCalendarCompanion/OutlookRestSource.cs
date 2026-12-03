@@ -27,7 +27,7 @@ public interface ICalendarSource
 }
 
 // Reads the signed-in user's calendar from the Outlook REST API (the same API Outlook on the web uses).
-sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client = null) : ICalendarSource
+sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client = null, DiagnosticLog? diagnostics = null) : ICalendarSource
 {
     const string Select = "Subject,Start,End,Categories,IsOnlineMeeting,OnlineMeeting,OnlineMeetingUrl,ShowAs,ResponseStatus,Location,Organizer,IsAllDay,IsCancelled,Type,WebLink,IsOrganizer,BodyPreview,SeriesMasterId,Sensitivity";
 
@@ -36,6 +36,7 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     const int MaxEvents = 2000;
 
     readonly HttpClient http = client ?? CompanionHttp.Shared;
+    readonly DiagnosticLog log = diagnostics ?? DiagnosticLog.None;
 
     public Task<CalendarData> GetAsync(DateTime start, DateTime end, CancellationToken ct = default) =>
         GetAsync(start, end, [], ct);
@@ -124,6 +125,13 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             req.Headers.Authorization = new AuthenticationHeaderValue(parts[0], parts[1]);
             req.Headers.Add("Prefer", $"outlook.timezone=\"{TimeZoneInfo.Local.Id}\"");
             using var res = await http.SendAsync(req, ct);
+            if (!res.IsSuccessStatusCode)
+                // Whether a token without the calendar permission is refused with a 401 - which is retried
+                // once with a fresh token - or with a 400 - which is not, so the bad token is kept until it
+                // goes stale - decides whether a wrong token costs one request or the whole session.
+                // Measured here rather than guessed: a live trace will say which it is. The status and the
+                // path are the point; request headers are never written.
+                log.Line($"The calendar request for {new Uri(url).AbsolutePath} answered {(int)res.StatusCode} {res.StatusCode}.");
             if (res.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { tokens.Invalidate(); continue; }
             res.EnsureSuccessStatusCode();
             return JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))!;

@@ -30,6 +30,16 @@ public sealed class DiagnosticLog
     string? path;
     bool broken;
 
+    // A log that will never write, for a caller that has nothing to write it to: keeps the call sites
+    // free of null tests without making diagnostics a special case anywhere.
+    public static DiagnosticLog None { get; } = new(never: true);
+
+    DiagnosticLog(bool never)
+    {
+        dataFolder = null!;
+        broken = never;
+    }
+
     public static DiagnosticLog For(AppInfo app) => new(app.DataFolder);
 
     public DiagnosticLog(string dataFolder)
