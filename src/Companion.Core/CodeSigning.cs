@@ -114,9 +114,12 @@ static class CodeSigning
             using var certificate = X509CertificateLoader.LoadCertificate(signed.Export(X509ContentType.Cert));
             using var chainBuilder = new X509Chain
             {
-                // Revocation is wintrust's job, already asked above; asking twice doubles the network calls
-                // made on the way to a prompt the user is waiting at.
-                ChainPolicy = { RevocationMode = X509RevocationMode.Offline, UrlRetrievalTimeout = TimeSpan.FromSeconds(5) },
+                // NoCheck: revocation was already answered, over the whole chain, by wintrust above. This chain
+                // exists only to name the issuers, so asking Windows a second revocation question here would
+                // repeat network work while the user waits at a dialog - and Offline is not a milder word for
+                // "skip it": its documented meaning is that revocation is judged from cached data only, which is
+                // a second judgement, made with whatever that machine happens to have cached.
+                ChainPolicy = { RevocationMode = X509RevocationMode.NoCheck, UrlRetrievalTimeout = TimeSpan.FromSeconds(5) },
             };
             chainBuilder.Build(certificate); // failures still leave the elements it managed to fetch
             var names = chainBuilder.ChainElements.Cast<X509ChainElement>()
@@ -134,12 +137,18 @@ static class CodeSigning
     }
 #pragma warning restore SYSLIB0057
 
-    static string CommonName(string subject) =>
-        subject.Split(',')[0].StartsWith("CN=", StringComparison.OrdinalIgnoreCase) ? subject.Split(',')[0][3..].Trim() : subject;
+    // The one name the policy compares, taken from the subject's first RDN. Subjects are printed
+    // "CN=..., O=..., ..." by Windows, and every name this class trusts is a plain common name.
+    static string CommonName(string subject)
+    {
+        var first = subject.Split(',')[0];
+        return first.StartsWith("CN=", StringComparison.OrdinalIgnoreCase) ? first[3..].Trim() : first;
+    }
 
-    // Asks Windows the question this class exists for. The timestamp matters more than it looks: with one,
-    // the check is evaluated at signing time, so a certificate that has long expired still verifies the file
-    // a user already downloaded.
+    // Asks Windows whether the file's signature is valid, with the chain checked for revocation and MD2/MD4
+    // hashes refused. No expiry question is added on top: when a counter-signed timestamp is present, which
+    // every release measured here has, the whole evaluation is made at signing time - that is what keeps an
+    // installed file verifying after its three-day certificate dies.
     static int WinVerify(string path, out bool revoked, out bool revocationReachable)
     {
         revoked = revocationReachable = false;
