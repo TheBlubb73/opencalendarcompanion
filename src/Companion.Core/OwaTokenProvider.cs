@@ -229,13 +229,31 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     // UserFacingException through unchanged. Write it for someone who has not seen this codebase.
     void FailPending(string message)
     {
-        log.Line($"Stopped waiting for a token: {message}");
+        log.Line($"Stopped waiting for a token: {message}. {Why()}");
         var waits = pending.Values.ToList();
         pending.Clear();
         promptTimer?.Stop();
         giveUpTimer?.Stop();
         foreach (var w in waits) w.Wait.TrySetException(new UserFacingException(message));
     }
+
+    // Says what was waited for and what actually arrived, which the sentence above cannot: "that service
+    // isn't available for this account" is what the user reads, but the app cannot tell "this tenant does not
+    // have it" from "Outlook on the web never sent a request I could read a token from". Those are different
+    // problems for different people to fix, and the second one is a bug of ours, so the log has to keep them
+    // apart.
+    internal static string WhyGaveUp(IEnumerable<string> waitingFor, IReadOnlyDictionary<string, Captured> captured, long epoch)
+    {
+        var produced = captured.Where(kv => kv.Value.Epoch == epoch)
+            .Select(kv => $"{kv.Key} #{kv.Value.Seq}").OrderBy(s => s, StringComparer.Ordinal).ToList();
+        var missing = waitingFor.Where(r => !captured.TryGetValue(r, out var c) || c.Epoch != epoch)
+            .OrderBy(s => s, StringComparer.Ordinal).ToList();
+        var producedText = produced.Count > 0 ? string.Join(", ", produced) : "no token at all";
+        var missingText = missing.Count > 0 ? $"nothing yet for {string.Join(", ", missing)}" : "everything asked for had arrived";
+        return $"This load produced {producedText}; {missingText}.";
+    }
+
+    string Why() => WhyGaveUp(pending.Keys.ToList(), tokens, tokenEpoch);
 
     public async Task SwitchAccountAsync()
     {
