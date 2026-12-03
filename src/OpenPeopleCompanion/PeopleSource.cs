@@ -27,6 +27,9 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
     const string UserFields = "id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,companyName,businessPhones,mobilePhone";
     internal const int InitialManagerLevels = 3;
     internal const int MaxManagerLevels = 15;
+    // A manager chain is walked one call per level and reports are listed a few at a time, so this is a
+    // ceiling on runaway paging rather than a feature limit.
+    const int MaxDirectoryPeople = 500;
     static readonly HttpClient SharedHttp = new();
     readonly HttpClient http = client ?? SharedHttp;
     readonly ConcurrentDictionary<string, Task<string?>> photos = new(StringComparer.OrdinalIgnoreCase);
@@ -271,12 +274,12 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
     {
         var list = new List<Person>();
         string? url = "https://graph.microsoft.com/v1.0/" + path;
-        while (url != null && list.Count < 500)
+        while (url != null)
         {
             var json = await SendJsonAsync(TokenResource.Graph, HttpMethod.Get, url, null, ct);
             foreach (var u in Arr(Get(json, "value")))
                 if (u != null && (Str(Get(u, "@odata.type")) ?? "#microsoft.graph.user") == "#microsoft.graph.user") list.Add(MapUser(u));
-            url = Str(Get(json, "@odata.nextLink"));
+            url = PagedRequests.Next(json, url, list.Count, MaxDirectoryPeople);
         }
         return list;
     }

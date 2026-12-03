@@ -30,6 +30,11 @@ public interface ICalendarSource
 sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client = null) : ICalendarSource
 {
     const string Select = "Subject,Start,End,Categories,IsOnlineMeeting,OnlineMeeting,OnlineMeetingUrl,ShowAs,ResponseStatus,Location,Organizer,IsAllDay,IsCancelled,Type,WebLink,IsOrganizer,BodyPreview,SeriesMasterId,Sensitivity";
+
+    // The popup asks for 42 days at a time, so paging is normal. This is only a ceiling to stop a
+    // runaway nextLink chain, not a feature limit: ~48 events a day for 42 days.
+    const int MaxEvents = 2000;
+
     static readonly HttpClient SharedHttp = new();
     readonly HttpClient http = client ?? SharedHttp;
 
@@ -69,7 +74,7 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
                 // Subscribed calendars (e.g. Google) can deliver HTML-escaped subjects like "A &amp; B".
                 events.Add(calendarId == null ? ev : ev with { CalendarId = calendarId, Subject = System.Net.WebUtility.HtmlDecode(ev.Subject) });
             }
-            url = (string?)json["@odata.nextLink"];
+            url = PagedRequests.Next(json, url, events.Count, MaxEvents);
         }
         return events;
     }
