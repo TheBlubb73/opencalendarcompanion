@@ -43,8 +43,13 @@ public class AudienceEnforcementTests
     {
         foreach (var audiences in new[]
                  {
-                     new[] { "b4bf297257fd2676893947783517fb8f" },   // what a live tenant's second token carried
-                     new[] { "797f47e7-b858-4a3f-9e67-6b6b6e05465c" }, // a service identifier we have never seen
+                     // Both opaque values below are invented for this test. No token seen on a real tenant had
+                     // an audience like this - every one measured so far carried a URL, https://outlook.office.com
+                     // or https://graph.microsoft.com - so these stand in for the shape we cannot enumerate, not
+                     // for a reading. The point they have to keep proving is about us, not about Microsoft: an
+                     // audience this code cannot place must not be treated as a contradiction.
+                     new[] { "b4bf297257fd2676893947783517fb8f" },
+                     new[] { "797f47e7-b858-4a3f-9e67-6b6b6e05465c" },
                      new string[0],                                   // claims we could read, but no audience
                      new[] { "urn:unknown-service" },                 // not a URL at all
                  })

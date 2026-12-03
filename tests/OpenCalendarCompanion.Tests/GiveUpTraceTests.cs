@@ -23,9 +23,10 @@ public class GiveUpTraceTests
         Assert.Contains(TokenResource.Outlook, line);
     }
 
-    // The case the People app is in on a real tenant: the org chart waits for a Graph token while Outlook on
-    // the web answers only with Outlook tokens. Read plainly, this line says the app never saw a Graph
-    // request - which is ours to fix - rather than that the tenant lacks the service - which is not.
+    // What the log says when a load produced Outlook tokens but no Graph call - the quiet run, measured in one
+    // of three runs on a real tenant, against two that did make the Graph request. Read plainly, this line says
+    // the app never saw a Graph request, which is ours to think about, rather than that the tenant lacks the
+    // service, which is not.
     [Fact]
     public void TellsApartAServicetheTenantLacksFromARequestWeNeverSaw()
     {
