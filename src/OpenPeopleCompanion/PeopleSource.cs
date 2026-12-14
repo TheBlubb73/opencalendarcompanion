@@ -59,6 +59,9 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
     {
         try
         {
+            // The query is free text from the search box going into an OData $filter. The single quotes are
+            // doubled and the whole filter percent-encoded, so a department name cannot close the literal it
+            // is inside or start a path. GraphFilterTests pins both halves.
             var filter = Uri.EscapeDataString($"startsWith(department,'{query.Replace("'", "''")}')");
             var json = await SendJsonAsync(TokenResource.Graph, HttpMethod.Get, $"https://graph.microsoft.com/v1.0/users?$filter={filter}&$select={UserFields}&$top={size}", null, ct);
             return Sort(Arr(Get(json, "value")).OfType<JsonNode>().Select(MapUser));

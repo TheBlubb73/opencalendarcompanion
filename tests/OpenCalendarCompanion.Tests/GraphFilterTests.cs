@@ -6,8 +6,9 @@ using Xunit;
 namespace OpenCalendarCompanion.Tests;
 
 // A directory key gets quoted into an OData string literal, so one Replace("'", "''") is the only thing
-// between a contact lookup and a filter chosen by whoever typed into the search box. The escape lives in
-// PeopleSource.GetUserAsync; this is the proof that it happens.
+// between a contact lookup and a filter chosen by whoever typed into the search box. That happens in two
+// places in PeopleSource - GetUserAsync by key, DepartmentAsync by search text - and this is the proof that
+// both of them escape rather than concatenate.
 public class GraphFilterTests
 {
     // Reaching the $filter branch takes a 404 from the direct lookup and an address-shaped key: that
@@ -39,6 +40,44 @@ public class GraphFilterTests
         await source.OrgAsync("ada@contoso.test");
 
         Assert.Equal("mail eq 'ada@contoso.test'", Assert.Single(handler.Filters));
+    }
+
+    // The department search is the second place a typed query reaches an OData filter, and it is not the same
+    // code: a different template, its own escape, and the whole filter percent-encoded on the way out. Both
+    // halves are pinned because either one alone still lets a query add a term.
+    [Fact]
+    public async Task AQuoteInTheDepartmentQueryStaysInsideTheStringLiteral()
+    {
+        var handler = new SearchHandler();
+        using var client = new HttpClient(handler);
+        var source = new PeopleSource(new StubTokens(), client);
+
+        await source.SearchAsync("Research' or id ne '", 10);
+
+        Assert.Equal("startsWith(department,'Research'' or id ne ''')", Assert.Single(handler.Filters));
+    }
+
+    // Outlook's own people search is the first thing a query reaches, and it goes out as JSON rather than as
+    // part of a URL - so this says the department escape above is the one that matters here, not a second
+    // place where the same string is assembled.
+    sealed class SearchHandler : HttpMessageHandler
+    {
+        public List<string> Filters { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var encoded = uri.Query.TrimStart('?').Split('&').FirstOrDefault(p => p.StartsWith("$filter=", StringComparison.Ordinal));
+            if (encoded != null) Filters.Add(Uri.UnescapeDataString(encoded["$filter=".Length..]));
+
+            var json = uri.AbsolutePath.EndsWith("/users", StringComparison.Ordinal)
+                ? """{"value":[]}"""
+                : """{"Groups":[]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
     }
 
     sealed class DirectoryHandler : HttpMessageHandler
