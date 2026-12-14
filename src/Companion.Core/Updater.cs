@@ -44,14 +44,26 @@ static class Updater
     }
 
     internal const string PolicyKey = @"Software\Policies\OpenCompanion";
+    internal const string PolicyValue = "DisableUpdateCheck";
 
-    // IT can turn updates off with DisableUpdateCheck=1 (DWORD) under HKLM or HKCU\Software\Policies\OpenCompanion.
-    internal static bool UpdatesDisabledByPolicy(string keyPath = PolicyKey) =>
-        new[] { Registry.LocalMachine, Registry.CurrentUser }.Any(root =>
-        {
-            using var key = root.OpenSubKey(keyPath);
-            return key?.GetValue("DisableUpdateCheck") is int value && value != 0;
-        });
+    // The registry roots whose DisableUpdateCheck=1 turns updates off, and the only place that question is
+    // answered. LocalMachine only, on purpose: the value used to be read from HKCU as well, but a "policy"
+    // the signed-in person can write with one reg.exe command is not a policy - it pinned the install to an
+    // old build, permanently, and the message sent them to an administrator who had never heard of it.
+    // That is the same failure OCC_PIN used to cause from an environment variable (see SkipAutomaticCheck).
+    // Adding CurrentUser back here fails APolicyIsNothingTheSignedInUserCanWrite.
+    internal static readonly RegistryHive[] PolicyHives = [RegistryHive.LocalMachine];
+
+    // Only a DWORD counts, so a string "1" is not a policy either.
+    internal static bool PolicyDisables(object? value) => value is int number && number != 0;
+
+    // IT can turn updates off with DisableUpdateCheck=1 (DWORD) under HKLM\Software\Policies\OpenCompanion.
+    internal static bool UpdatesDisabledByPolicy(string keyPath = PolicyKey) => PolicyHives.Any(hive =>
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+        using var key = baseKey.OpenSubKey(keyPath);
+        return PolicyDisables(key?.GetValue(PolicyValue));
+    });
 
     const string RepoOwner = "shanselman";
     const string RepoName = "opencalendarcompanion";
@@ -84,6 +96,17 @@ static class Updater
               "published this update, and this window is where you decide whether to trust them.";
         return $"{appName} {tag} is available.\n\n{notes}\n\n{releaseUrl}\n\nUpdate and restart now?";
     }
+
+    // Whether to skip the silent background check. Deliberately not tied to OCC_PIN, which exists to keep
+    // the popup open during local testing and used to switch updates off here as a side effect: an
+    // environment variable that outlives the debugging session that set it pins a machine to an old build
+    // forever, and says nothing while doing it. A future fix - including the signature verification this
+    // file grew - would then simply never arrive. A debugger is the honest signal, because it is gone the
+    // moment the session is. The menu's and the page's "Check for updates" are unaffected either way.
+    //
+    // The function looks redundant next to its one call site. It exists so that
+    // AnEnvironmentVariableCannotSkipUpdates keeps failing if the variable is ever wired back in.
+    internal static bool SkipAutomaticCheck(bool debuggerAttached) => debuggerAttached;
 
     // Both checks an update has to pass before anything on this machine is replaced.
     //
@@ -133,6 +156,11 @@ static class Updater
                 var verdict = CodeSigning.Verify(file);
                 log.Line($"Update candidate {Path.GetFileName(file)}: {verdict.Verdict} (signer {(string.IsNullOrWhiteSpace(verdict.Publisher) ? "none" : verdict.Publisher)}; {verdict.Detail}).");
                 if (verdict.Accepted) continue;
+                // The override needs a person watching: an interactive check is one that came from the menu
+                // or from the page. The page can ask for that check ("check updates" in the three-dot menu),
+                // so this is the one place where a web message can end up accepting an unsigned build - which
+                // is why OCC_ALLOW_UNSIGNED_UPDATES still has to be set by somebody with a shell on this
+                // machine first, and why that is a debugging switch and not a deployment one.
                 if (CodeSigning.OverrideAllowed(interactive, Environment.GetEnvironmentVariable(CodeSigning.OverrideVariable)))
                 {
                     log.Line($"Accepted {Path.GetFileName(file)} anyway because {CodeSigning.OverrideVariable}=1 was set while a person was watching the update.");
@@ -145,18 +173,6 @@ static class Updater
         {
             try { Directory.Delete(staging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-    }
-
-    // Updating replaces the exes in place, so it needs to create files in their folder.
-    internal static bool CanWriteTo(string? folder)
-    {
-        if (string.IsNullOrEmpty(folder)) return false;
-        try
-        {
-            using (File.Create(Path.Combine(folder, $".update-check-{Guid.NewGuid():N}.tmp"), 1, FileOptions.DeleteOnClose)) { }
-            return true;
-        }
-        catch (Exception) { return false; }
     }
 
     // What the person sees, in the same box that asked whether to update. Deliberately not "verification
@@ -184,16 +200,17 @@ static class Updater
             "The signature on that update could not be read, so it was not installed.\n\nNothing on this PC was changed.",
     };
 
-    // Whether to skip the silent background check. Deliberately not tied to OCC_PIN, which exists to keep
-    // the popup open during local testing and used to switch updates off here as a side effect: an
-    // environment variable that outlives the debugging session that set it pins a machine to an old build
-    // forever, and says nothing while doing it. A future fix - including the signature verification this
-    // file is about to grow - would then simply never arrive. A debugger is the honest signal, because it
-    // is gone the moment the session is. The menu's "Check for updates..." is unaffected either way.
-    //
-    // The function looks redundant next to its one call site. It exists so that
-    // AnEnvironmentVariableCannotSkipUpdates keeps failing if the variable is ever wired back in.
-    internal static bool SkipAutomaticCheck(bool debuggerAttached) => debuggerAttached;
+    // Updating replaces the exes in place, so it needs to create files in their folder.
+    internal static bool CanWriteTo(string? folder)
+    {
+        if (string.IsNullOrEmpty(folder)) return false;
+        try
+        {
+            using (File.Create(Path.Combine(folder, $".update-check-{Guid.NewGuid():N}.tmp"), 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
 
     public static async Task CheckAsync(AppInfo app, bool interactive)
     {
@@ -242,7 +259,7 @@ static class Updater
             installing = true;
             var download = await manager.DownloadUpdateAsync();
             if (download == null) throw new IOException("The update could not be downloaded.");
-            ValidateArchive(download.FilePath, interactive, DiagnosticLog.For(app));
+            ValidateArchive(download.FilePath, gate.Interactive, DiagnosticLog.For(app));
             // Updatum only closes this process; ask the other companion apps to exit so their exes
             // aren't locked while the new files are copied in.
             foreach (var id in AppInfo.AllIds.Where(id => id != app.Id))

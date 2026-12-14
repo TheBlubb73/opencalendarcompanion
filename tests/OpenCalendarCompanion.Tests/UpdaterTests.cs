@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using Companion;
+using Microsoft.Win32;
 using Xunit;
 
 namespace OpenCalendarCompanion.Tests;
@@ -14,24 +15,6 @@ public class UpdaterTests
         var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
 
         Assert.Matches(legacy.AssetRegex!, $"OpenCompanion-v0.2.0-{rid}.zip");
-    }
-
-    [Fact]
-    public void AdminPolicyCanDisableUpdates()
-    {
-        var path = $@"Software\OpenCompanionTests\{Guid.NewGuid():N}";
-        try
-        {
-            Assert.False(Updater.UpdatesDisabledByPolicy(path));
-            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path))
-            {
-                key.SetValue("DisableUpdateCheck", 0, Microsoft.Win32.RegistryValueKind.DWord);
-                Assert.False(Updater.UpdatesDisabledByPolicy(path));
-                key.SetValue("DisableUpdateCheck", 1, Microsoft.Win32.RegistryValueKind.DWord);
-                Assert.True(Updater.UpdatesDisabledByPolicy(path));
-            }
-        }
-        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(path, false); }
     }
 
     [Theory]
@@ -50,16 +33,57 @@ public class UpdaterTests
         Assert.Equal(app.Resources.GetName().Version, manager.CurrentVersion);
     }
 
+    // A "policy" that the signed-in person can write with one reg.exe command is not a policy: it pinned the
+    // install to an old build permanently and sent whoever hit it to an administrator who had never heard of
+    // it. The check used to read HKCU as well as HKLM, so the same write that used to prove the feature now
+    // has to prove the opposite - the interactive user's copy of the key is not read at all.
+    [Fact]
+    public void APolicyIsNothingTheSignedInUserCanWrite()
+    {
+        Assert.DoesNotContain(RegistryHive.CurrentUser, Updater.PolicyHives);
+        var path = $@"Software\OpenCompanionTests\{Guid.NewGuid():N}";
+        try
+        {
+            Assert.False(Updater.UpdatesDisabledByPolicy(path));
+            using (var key = Registry.CurrentUser.CreateSubKey(path))
+            {
+                key.SetValue("DisableUpdateCheck", 1, RegistryValueKind.DWord);
+                Assert.False(Updater.UpdatesDisabledByPolicy(path));
+            }
+        }
+        finally { Registry.CurrentUser.DeleteSubKeyTree(path, false); }
+    }
+
+    // Written as a shape rather than a registry write, because HKLM needs elevation and CI has none. The
+    // administrator's key is the only root read; anything that adds a second one has to pass this first.
+    [Fact]
+    public void OnlyTheMachineRootCarriesAPolicy() => Assert.Equal([RegistryHive.LocalMachine], Updater.PolicyHives);
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(0, false)]
+    public void OnlyANonZeroDwordIsAPolicy(int value, bool expected) => Assert.Equal(expected, Updater.PolicyDisables(value));
+
+    // A string "1" is what somebody types when they mean a DWORD, and honouring it would make the switch
+    // silently work from a key format no group policy would ever write.
+    [Fact]
+    public void AValueOfTheWrongTypeIsNotAPolicy() => Assert.False(Updater.PolicyDisables("1"));
+
+    [Fact]
+    public void NoValueAtAllIsNotAPolicy() => Assert.False(Updater.PolicyDisables(null));
+
+    // The entries are empty on purpose. Every case reaches the signature check, so what is being separated
+    // here is which of the two checks refused: a release that would leave one app behind must say so, and not
+    // look like a signing problem. Files is optional by upstream's own decision, so its absence is never the
+    // refusal - which is the difference between this and demanding every name in AppInfo.AllIds.
     [Theory]
     [InlineData(true, true)]
-    [InlineData(false, true)]
     [InlineData(true, false)]
+    [InlineData(false, true)]
     [InlineData(false, false)]
     public void RequiresOriginalExecutablesBeforeInstalling(bool includesPeople, bool includesFiles)
     {
-        // The entries are empty on purpose. Both cases now reach the signature check, so what is being
-        // separated here is which check refused: a release that would leave one app behind must say so, and
-        // not look like a signing problem.
         var path = Path.GetTempFileName();
         try
         {
@@ -84,49 +108,42 @@ public class UpdaterTests
         finally { File.Delete(path); }
     }
 
+    // An executable that no release needs is still an executable that lands on this machine and runs with the
+    // user's rights, so it is verified rather than waved through because nobody asked for it.
     [Fact]
-    public void UpdatesNeedAWritableInstallFolder()
+    public void AnOptionalExecutableIsStillVerified()
     {
-        var folder = Directory.CreateTempSubdirectory().FullName;
+        var path = Path.GetTempFileName();
         try
         {
-            Assert.True(Updater.CanWriteTo(folder));
-            Assert.Empty(Directory.GetFiles(folder)); // the probe file cleans up after itself
-            Assert.False(Updater.CanWriteTo(Path.Combine(folder, "missing")));
-            Assert.False(Updater.CanWriteTo(null));
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                zip.CreateEntry("OpenCalendarCompanion.exe");
+                zip.CreateEntry("OpenPeopleCompanion.exe");
+                zip.CreateEntry("OpenFilesCompanion.exe");
+                zip.CreateEntry("README.txt"); // not an executable, so not something to verify
+            }
+
+            var refusal = Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path, interactive: false, DiagnosticLog.None));
+            Assert.Contains("signed", refusal.Message);
         }
-        finally { Directory.Delete(folder, true); }
+        finally { File.Delete(path); }
     }
 
+    // The completeness check refuses before any signature is read, so the cheap and specific answer is the one
+    // a person gets, and a half-built release is never diagnosed as a signing failure.
     [Fact]
-    public void ManualCheckSupersedesPendingStartupCheckAndAllowsLaterManualChecks()
+    public void AReleaseThatWouldLeaveAnAppBehindIsRefusedOnItsContents()
     {
-        var gate = new Updater.CheckGate();
+        var path = Path.GetTempFileName();
+        try
+        {
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update)) zip.CreateEntry("OpenCalendarCompanion.exe");
 
-        Assert.True(gate.TryEnter(isInteractive: true));
-        Assert.True(gate.Interactive);
-        Assert.False(gate.TryEnter(isInteractive: true));
-        gate.Exit();
-
-        Assert.False(gate.TryEnter(isInteractive: false));
-        Assert.True(gate.TryEnter(isInteractive: true));
-        gate.Exit();
-    }
-
-    [Fact]
-    public void ManualCheckPromotesInFlightBackgroundCheckToInteractive()
-    {
-        var gate = new Updater.CheckGate();
-
-        Assert.True(gate.TryEnter(isInteractive: false));
-        Assert.False(gate.Interactive);
-        Assert.False(gate.TryEnter(isInteractive: true));
-        Assert.True(gate.Interactive);
-        gate.Exit();
-
-        Assert.False(gate.Interactive);
-        Assert.True(gate.TryEnter(isInteractive: true));
-        gate.Exit();
+            var refusal = Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path, interactive: false, DiagnosticLog.None));
+            Assert.Contains("No applications were closed or updated", refusal.Message);
+        }
+        finally { File.Delete(path); }
     }
 
     // OCC_PIN keeps the popup open for local testing and used to disable the background update check as a
@@ -179,4 +196,49 @@ public class UpdaterTests
     [Fact]
     public void PointsAtNotesRatherThanQuotingThem() =>
         Assert.Contains("Release notes are on the release page", Updater.UpdatePromptText("Calendar", "v1.0.0", "Fixed something"));
+
+    [Fact]
+    public void UpdatesNeedAWritableInstallFolder()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Assert.True(Updater.CanWriteTo(folder));
+            Assert.Empty(Directory.GetFiles(folder)); // the probe file cleans up after itself
+            Assert.False(Updater.CanWriteTo(Path.Combine(folder, "missing")));
+            Assert.False(Updater.CanWriteTo(null));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
+    public void ManualCheckSupersedesPendingStartupCheckAndAllowsLaterManualChecks()
+    {
+        var gate = new Updater.CheckGate();
+
+        Assert.True(gate.TryEnter(isInteractive: true));
+        Assert.True(gate.Interactive);
+        Assert.False(gate.TryEnter(isInteractive: true));
+        gate.Exit();
+
+        Assert.False(gate.TryEnter(isInteractive: false));
+        Assert.True(gate.TryEnter(isInteractive: true));
+        gate.Exit();
+    }
+
+    [Fact]
+    public void ManualCheckPromotesInFlightBackgroundCheckToInteractive()
+    {
+        var gate = new Updater.CheckGate();
+
+        Assert.True(gate.TryEnter(isInteractive: false));
+        Assert.False(gate.Interactive);
+        Assert.False(gate.TryEnter(isInteractive: true));
+        Assert.True(gate.Interactive);
+        gate.Exit();
+
+        Assert.False(gate.Interactive);
+        Assert.True(gate.TryEnter(isInteractive: true));
+        gate.Exit();
+    }
 }
