@@ -141,6 +141,10 @@ your Microsoft 365 tenant. None of this is a secret or a trick; it's the design,
   refuses an off-origin `nextLink`, a cleartext meeting link, and a window it was not asked to open. The
   popup's bridge - the one thing that can shell-open a URL, write the clipboard or start an update - only
   listens to the interface the app embeds.
+- **The interface loads nothing from the network.** All three windows carry the same content policy: only
+  the files that ship with the app, no script or style from anywhere else, no inline script, no inline
+  style attribute, no form action. Text from other people - subjects, names, file names - is data for the
+  page's own DOM, never a document the page treats as its own.
 
 If your organization forbids unmanaged access to mail, or requires that every client be registered and
 auditable, this app does not fit that policy, and it is not trying to evade it: install it knowing that, or
