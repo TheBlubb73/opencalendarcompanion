@@ -27,8 +27,9 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
     const string UserFields = "id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,companyName,businessPhones,mobilePhone";
     internal const int InitialManagerLevels = 3;
     internal const int MaxManagerLevels = 15;
-    // A manager chain is walked one call per level and reports are listed a few at a time, so this is a
-    // ceiling on runaway paging rather than a feature limit.
+    // The directory walk stops here. It used to be a bare `list.Count < 500` in the loop condition, which
+    // capped how many people were collected but said nothing about where the next page came from; the
+    // ceiling now travels with PagedRequests, which also refuses an off-origin nextLink.
     const int MaxDirectoryPeople = 500;
     readonly HttpClient http = client ?? CompanionHttp.Shared;
     readonly ConcurrentDictionary<string, Task<string?>> photos = new(StringComparer.OrdinalIgnoreCase);
@@ -281,6 +282,8 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
             var json = await SendJsonAsync(TokenResource.Graph, HttpMethod.Get, url, null, ct);
             foreach (var u in Arr(Get(json, "value")))
                 if (u != null && (Str(Get(u, "@odata.type")) ?? "#microsoft.graph.user") == "#microsoft.graph.user") list.Add(MapUser(u));
+            // Graph's own nextLink is text in a response body: followed blindly it posts this bearer token
+            // to whatever absolute URL a response names. See PagedRequests.
             url = PagedRequests.Next(json, url, list.Count, MaxDirectoryPeople);
         }
         return list;

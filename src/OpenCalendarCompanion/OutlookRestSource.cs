@@ -34,6 +34,9 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     // The popup asks for 42 days at a time, so paging is normal. This is only a ceiling to stop a
     // runaway nextLink chain, not a feature limit: ~48 events a day for 42 days.
     const int MaxEvents = 2000;
+    // Calendars are asked for 100 at a time and no mailbox has thousands of them, so this is the same kind
+    // of ceiling for the calendars loop, which carries the same bearer token.
+    const int MaxCalendars = 1000;
 
     readonly HttpClient http = client ?? CompanionHttp.Shared;
     readonly DiagnosticLog log = diagnostics ?? DiagnosticLog.None;
@@ -78,6 +81,9 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
                 // Subscribed calendars (e.g. Google) can deliver HTML-escaped subjects like "A &amp; B".
                 events.Add(calendarId == null ? ev : ev with { CalendarId = calendarId, Subject = System.Net.WebUtility.HtmlDecode(ev.Subject) });
             }
+            // The next page is only followed when it is the same origin that served this one: a response
+            // naming an absolute URL would otherwise send this bearer token to that URL, and these loops now
+            // run against subscribed third-party calendars too. See PagedRequests.
             url = PagedRequests.Next(json, url, events.Count, MaxEvents);
         }
         return events;
@@ -93,7 +99,7 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             {
                 var json = await GetJsonAsync(url, ct);
                 foreach (var c in json["value"]!.AsArray()) if (MapCalendar(c!) is { } calendar) calendars.Add(calendar);
-                url = (string?)json["@odata.nextLink"];
+                url = PagedRequests.Next(json, url, calendars.Count, MaxCalendars);
             }
             return calendars;
         }
