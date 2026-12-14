@@ -1,8 +1,8 @@
 # Security policy
 
 These apps sign you in to your work Microsoft 365 account and read your calendar, your organization's
-directory and your contacts with the resulting token. A bug here can hand someone your mail session, so
-please report security problems privately rather than as a public issue.
+directory, your contacts and your OneDrive and SharePoint files with the resulting token. A bug here can hand
+someone your mail session, so please report security problems privately rather than as a public issue.
 
 ## Reporting a vulnerability
 
@@ -29,10 +29,12 @@ of how fast I'll drop everything for them:
    Outlook on the web is the intended design, described in the README, not a finding; what *is* a finding is
    the design being defeated further than that.
 3. **Code execution.** The updater installs what the latest release contains, so a forged or tampered update
-   is the worst case. Also anything reachable from the web UI's message bridge, or from a calendar invitation
-   that one person in your tenant accepted.
+   is the worst case; every executable in it now has to carry the publisher's own Authenticode signature. What
+   is still in scope is any way around that check, and anything reachable from the web UI's message bridge -
+   which can shell-open a URL, write the clipboard and start an update - or from a calendar invitation or a
+   file name that one person outside your tenant sent.
 4. **Anything that runs with your ordinary rights and does something you did not ask for**, including the
-   named signalling objects the two apps use to find each other.
+   named signalling objects these apps use to find each other.
 
 ## What I consider known and accepted, for now
 
@@ -41,8 +43,12 @@ of how fast I'll drop everything for them:
 - Calendar and directory content from other people is rendered without a content filter beyond the app's own
   DOM helper. A malicious invitation is in scope for category 3, so a demonstrated problem there is worth
   reporting; "the app displays text other people send me" on its own is the feature.
-- All three projects grant `InternalsVisibleTo` to an unsigned `OpenCalendarCompanion.Tests`, so a local
+- All four projects grant `InternalsVisibleTo` to an unsigned `OpenCalendarCompanion.Tests`, so a local
   assembly with that name can reach their internals. Strong-naming would close it; it is recorded rather than
   fixed because exploiting it already requires running code on your machine, and because signing releases may
   make the fix nearly free. If you find a way to use this that does not start from local code execution, that
   is worth reporting.
+- An update is accepted when its executables carry a signature that chains to Microsoft's identity-verification
+  root and names the publisher this project releases under. That is the anchor, so whoever can publish a
+  release under that identity can still ship code: the check refuses somebody else's build, not a decision by
+  the person who owns the signing account.

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -21,6 +20,9 @@ public interface ITokenProvider
 // Gets access tokens by letting Outlook on the web sign in (via Windows SSO) inside a WebView2 we
 // host, then reading the Authorization headers OWA itself sends to Outlook, Microsoft Graph and
 // Teams presence. Tokens are only ever held in memory and are never written to disk or logged.
+//
+// Which of those headers are ours is decided by M365Origins, not by "something sent a bearer token":
+// the WebView pins its own navigation and a token is only read while a known Outlook page is up.
 public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 {
     static readonly TimeSpan SignInPromptDelay = TimeSpan.FromSeconds(20);
@@ -178,9 +180,10 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 
     // The audience rule, stated once so it can be read once: a token proven to belong to a different one of
     // our services is refused; a token whose audience we cannot recognise is not. The second half is what
-    // keeps sign-in working - see M365Origins.AudienceFor - and it is why the plan's open decision on this
-    // ("reject outright, recommended") was answered with neither: rejecting unrecognised audiences was
-    // written down as the safe choice before anyone knew how many tokens carry an identifier we cannot name.
+    // keeps sign-in working - see M365Origins.AudienceFor - and it is also a reversal. Refusing anything the
+    // allowlist does not name was written down as the safe choice before anybody had seen how many real
+    // tokens carry an identifier that appears nowhere in Microsoft's documentation; on this design that
+    // choice does not reject attackers, it rejects the tenant.
     internal static bool Refuses(M365Origins.AudienceMatch match) => match == M365Origins.AudienceMatch.Contradicts;
 
     void Load()
@@ -334,8 +337,9 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         var captured = new Captured(auth, claims?.ExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(45), tokenEpoch, ++captureSeq);
         tokens[resource] = captured;
         // The positive record matters as much as the refusals: without it, a clean run and a run that never
-        // reached the page look identical. RequestedSourceKind is the number step 1.3 needs - it says whether a
-        // token ever arrives from anywhere but the document we loaded, and there is no other way to find out.
+        // reached the page look identical. RequestedSourceKind is written down because it answers a question no
+        // test here can - does a token ever arrive from anywhere but the document we loaded? - and there is no
+        // other way to find out.
         log.Line($"Captured #{captured.Seq} a {resource} token from {uri.Authority} while on {page.Authority} (requested by {e.RequestedSourceKind}, load {captured.Epoch}, {verdict}).");
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;

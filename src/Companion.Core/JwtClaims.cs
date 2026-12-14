@@ -8,8 +8,8 @@ namespace Companion;
 // We read the payload and never check the signature. That is deliberate and it is also the limit of
 // what this does: the token arrived from a Microsoft page that our WebView is pinned to, so we are not
 // establishing that the token is genuine, only that it is the token we believe we are holding. Proving
-// genuineness means validating the signature against the issuer's keys; see security-hardening-plan.md,
-// decision 1, option "cryptographic".
+// genuineness would mean validating the signature against the issuer's keys, which this does not do - so
+// nothing that reads these claims should treat them as proof of who minted the token.
 //
 // Anything unreadable is reported as null rather than guessed at. Callers decide what to do with a
 // token they cannot describe; they must not treat "could not read it" as "it looked fine".

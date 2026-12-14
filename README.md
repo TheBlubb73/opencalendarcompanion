@@ -128,14 +128,19 @@ your Microsoft 365 tenant. None of this is a secret or a trick; it's the design,
   An admin revoking the user's sessions does end this one, once the captured access token expires, which
   is about an hour; there is no app consent for them to withdraw instead.
 - **The token it uses is the one Outlook itself uses**, not a narrow calendar-only permission. That's why the
-  People app can read your org chart without a second sign-in. It can see no more than the signed-in user can
-  in Outlook on the web.
+  People app can read your org chart and the Files app can rank files by who edited them, without a second
+  sign-in. Each can see no more than the signed-in user can in Outlook on the web.
 - **The session lives in its own WebView2 profile** under `%LOCALAPPDATA%`, not in your Edge profile. Nothing
   that watches the browser sees this one: no browser DLP, no extension, and none of the Intune MAM protection
   that applies to Edge or Outlook. The folder holds your sign-in state until you switch accounts or delete it.
 - **Tokens stay in memory** and the sign-in state stays in that per-user folder. There is no telemetry: the
   app contacts Microsoft for your data, and GitHub once at startup and once when you ask, to check for a new
   release.
+- **What the app will not do with a token.** It only accepts one whose audience names the service it is
+  going to, from a page it loaded itself at an address it chose, for the tenant that first signed in; it
+  refuses an off-origin `nextLink`, a cleartext meeting link, and a window it was not asked to open. The
+  popup's bridge - the one thing that can shell-open a URL, write the clipboard or start an update - only
+  listens to the interface the app embeds.
 
 If your organization forbids unmanaged access to mail, or requires that every client be registered and
 auditable, this app does not fit that policy, and it is not trying to evade it: install it knowing that, or
@@ -172,6 +177,8 @@ dotnet publish src\OpenCalendarCompanion -c Release -r win-x64 --self-contained
 
 Signing runs only when `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are all set; otherwise the release is built unsigned. The optional repository variables `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, and `SIGNING_PROFILE` override the Trusted Signing endpoint, account, and certificate profile.
 
+The workflow then asks Windows whether each executable actually verifies, rather than trusting that the signing step ran, because an unsigned release is not one that is missing a nicety: the apps refuse to update to it. The fact is written on the release page and not only into a log, since the person it will confuse is the one downloading the zip.
+
 ### Developing the UI
 
 The UI is plain HTML, CSS, and JavaScript with no build step. Open it in any browser with built-in demo data:
@@ -188,25 +195,29 @@ Environment variables for debugging:
 |---|---|
 | `OCC_DEVTOOLS=1` | Enables WebView2 DevTools (F12) in the popup and writes a [diagnostic log](#when-it-misbehaves) |
 | `OCC_PIN=1` | Keeps the popup open when it loses focus |
+| `OCC_ALLOW_UNSIGNED_UPDATES=1` | Lets an update install an executable that is not signed, **only** for a check you started from the tray menu or the **...** menu |
 
-Update checks are not affected by any environment variable. The silent background check is skipped
-only while a debugger is attached; **Check for updates...** in the tray menu always works.
+No environment variable affects whether update checks happen at all. The silent background check is skipped
+only while a debugger is attached; **Check for updates...** always works. `OCC_ALLOW_UNSIGNED_UPDATES` exists
+for whoever is building a release and has no signing credentials to test with, which is why it needs a person
+at the screen: a background check never reads it. A release that needs it set in order to install is a release
+that should not have been published.
 
 ### When it misbehaves
 
 Some problems only happen once, on a real account, and a description of one is worth much less than a
-record of it. Both apps can write that record to a file:
+record of it. Each app can write that record to a file:
 
 ```
 %LOCALAPPDATA%\OpenCalendarCompanion\diagnostics\trace.log
 ```
 
 To turn it on, set `OCC_DEVTOOLS=1`, or - in a released build, with no shell involved - create an empty
-file named `diagnostics.on` in `%LOCALAPPDATA%\OpenCalendarCompanion` (or `OpenPeopleCompanion`). It
-takes effect in the session that is already running, so you do not have to restart and hope the problem
-repeats. The file then records the Microsoft origins your account used, which ones the app refused, and
-your tenant identifier. It never records a token, a meeting, or a name, and the app stops growing it at
-2 MB. Attaching it to a [report](SECURITY.md) tells more than any description could.
+file named `diagnostics.on` in `%LOCALAPPDATA%\OpenCalendarCompanion`, `OpenPeopleCompanion` or
+`OpenFilesCompanion`. It takes effect in the session that is already running, so you do not have to restart
+and hope the problem repeats. The file then records the Microsoft origins your account used, which ones the
+app refused, and your tenant identifier. It never records a token, a meeting, or a name, and the app stops
+growing it at 2 MB. Attaching it to a [report](SECURITY.md) tells more than any description could.
 
 When the question is not what went wrong but whether something happened at all - *does Outlook on the web
 ever call this service?* - create `diagnostics.probe` in that same folder instead. Then every request the

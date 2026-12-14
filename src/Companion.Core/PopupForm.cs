@@ -200,9 +200,9 @@ public sealed partial class PopupForm : Form
         cw.Settings.AreDevToolsEnabled = Debugger.IsAttached || log.Enabled;
         cw.Settings.IsZoomControlEnabled = false;
         cw.WebMessageReceived += OnMessage;
-        // The bridge can shell-open URLs, write the clipboard and ask Microsoft for the user's data.
-        // Accepting commands only from the document we serve is what keeps that from being a general
-        // remote-control interface, and the navigation pin is what gives it meaning: one navigation
+        // The bridge can shell-open URLs, write the clipboard, start an update and ask Microsoft for the
+        // user's data. Accepting commands only from the document we serve is what keeps that from being a
+        // general remote-control interface, and these two pins are what give it meaning: one navigation
         // away would put somebody else's document in a position to issue those commands.
         cw.NavigationStarting += (_, e) => e.Cancel = !IsOwnDocument(e.Uri, app.VirtualHost);
         cw.FrameNavigationStarting += (_, e) => e.Cancel = true; // the UI has no frames; a frame is just a second document that can post
@@ -392,6 +392,9 @@ public sealed partial class PopupForm : Form
 
     async void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        // Before anything is read out of the message: this switch now covers dock, theme, keepOpen, drag
+        // and checkUpdates on top of join, open, copy and mail, and none of them mean anything outside the
+        // UI we serve.
         if (!IsOwnDocument(e.Source, app.VirtualHost))
         {
             // Loud in the debugger and under OCC_DEVTOOLS, silent otherwise: if a WebView2 version ever
@@ -418,6 +421,12 @@ public sealed partial class PopupForm : Form
             case "theme": SetTheme(Str(m, "theme")); break;
             case "keepOpen": SetKeepOpen(m.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True); break;
             case "drag": BeginDrag(); break;
+            // The page can start an interactive update check, and "interactive" is also the one condition that
+            // lets OCC_ALLOW_UNSIGNED_UPDATES apply at all (Updater.ValidateArchive). So this is the single
+            // place where a message from the UI can reach a signature decision, which is worth saying out
+            // loud: the variable still has to be in this user's environment first, which takes a shell on the
+            // machine, and the only document allowed to send this message is the one this app serves - see
+            // IsOwnDocument at the top of this method.
             case "checkUpdates":
                 if (!IsDisposed && IsHandleCreated) BeginInvoke(() => _ = Updater.CheckAsync(app, interactive: true));
                 break;

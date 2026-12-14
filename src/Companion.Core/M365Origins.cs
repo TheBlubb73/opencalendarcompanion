@@ -37,8 +37,9 @@ public static class M365Origins
     // cloud only: GCC High, DoD and 21Vianet use other hosts and are out of scope by decision.
     static readonly string[] Graph = ["graph.microsoft.com"];
 
-    // Captured but not yet used by any caller; kept for presence in the People UI. See
-    // docs/security-hardening-plan.md, decision 3.
+    // Captured but not read by any caller today. It is on the list because Teams presence is a service the
+    // People UI is meant to use, and naming the host here is what makes a presence token classify as one of
+    // ours; leave it out and the same token arrives as an unknown origin and gets refused.
     static readonly string[] Presence = ["presence.teams.microsoft.com"];
 
     static readonly (string Resource, string[] Hosts)[] Resources =

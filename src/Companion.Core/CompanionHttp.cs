@@ -2,7 +2,7 @@ using System.Net.Http;
 
 namespace Companion;
 
-// The HttpClient both companions use to call Microsoft, so the two apps cannot drift apart on the one
+// The HttpClient every companion app uses to call Microsoft, so the three cannot drift apart on the one
 // setting that decides what leaks.
 public static class CompanionHttp
 {
@@ -26,6 +26,9 @@ public static class CompanionHttp
 
         // Left at the default on purpose: redirects are followed, and SocketsHttpHandler drops
         // Authorization when a redirect changes host - measured, not assumed. Do not "harden" this to
-        // AllowAutoRedirect = false without re-measuring; see security-hardening-plan.md, step 2.2.
+        // AllowAutoRedirect = false without re-measuring: following redirects is safe precisely because of
+        // that drop, and switching it off would hand callers a 3xx where they expect data. The setting is
+        // pinned by CompanionHttpTests.FollowsRedirects; the drop itself is what no test here can pin, since
+        // it is HttpClient's behaviour rather than ours.
     };
 }
