@@ -121,12 +121,19 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         // page we loaded" as the API source in OnRequest. NavigationStarting only fires for the top
         // document - frames get FrameNavigationStarting, which is deliberately left alone, because
         // silent sign-in uses hidden iframes and cancelling them would break tenants, not attackers.
+        // This is registered before the NavigationCompleted handler below on purpose: a navigation we
+        // refuse must never reach CoreWebView2.Source, which is what PageOrigin reads.
         cw.NavigationStarting += (_, e) =>
         {
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var to) || M365Origins.MayNavigate(to)) return;
             e.Cancel = true;
             log.Line($"Blocked the sign-in window from navigating to {to.GetLeftPart(UriPartial.Authority)}.");
-            form.BeginInvoke(() => view.CoreWebView2.Navigate(owaUrl)); // don't leave a dead window
+            // Don't leave a dead window, and don't reload into a renderer the unload has already suspended.
+            form.BeginInvoke(() =>
+            {
+                unload.CancelAndResume();
+                view.CoreWebView2.Navigate(owaUrl);
+            });
         };
         cw.NavigationCompleted += async (_, _) =>
         {
