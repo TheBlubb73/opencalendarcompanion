@@ -34,6 +34,8 @@ IT admins can turn off update checks by setting the `DisableUpdateCheck` DWORD t
 
 ## Known issues
 
+- **External sign-in pages.** If your organization redirects Microsoft 365 sign-in to an unsupported provider, the companion stops instead of repeatedly opening Outlook. Use Outlook on the web, or choose **Switch account** from the tray menu. Choose **Sign in...** there to retry after your sign-in setup changes.
+- **Large calendars.** Calendar warns when more pages remain after loading 2,000 events per calendar or 1,000 calendars. Loaded results stay visible. Search covers a longer date range and can reach the limit even when the day view does not. Open Outlook for the complete results.
 - **Duplicate taskbar button after updating to v0.7.0+.** Pins from v0.6.0 or earlier lack the stable `AppUserModelID` added in v0.7.0, so clicking one opens a second taskbar button and the popup may not open next to it. **Fix once:** start the app, right-click the old pin and choose **Unpin from taskbar**, then right-click the running app's button and choose **Pin to taskbar**. Repeat for each pinned app (Calendar, People, Files); new pins survive folder-renaming updates.
 
 ## Features

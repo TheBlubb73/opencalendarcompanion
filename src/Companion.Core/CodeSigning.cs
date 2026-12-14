@@ -121,12 +121,24 @@ static class CodeSigning
                 // a second judgement, made with whatever that machine happens to have cached.
                 ChainPolicy = { RevocationMode = X509RevocationMode.NoCheck, UrlRetrievalTimeout = TimeSpan.FromSeconds(5) },
             };
-            chainBuilder.Build(certificate); // failures still leave the elements it managed to fetch
-            var names = chainBuilder.ChainElements.Cast<X509ChainElement>()
-                .Select(e => CommonName(e.Certificate.Subject))
-                .Where(n => n.Length > 0)
-                .ToList();
-            return (CommonName(certificate.Subject), names);
+            // Use the embedded intermediates even when the issuer cache is cold and AIA is unavailable.
+            // ExtraStore supplies chain candidates, not trust anchors. WinVerifyTrust still decides validity.
+            var embedded = new X509Certificate2Collection();
+            try
+            {
+                embedded.Import(path);
+                chainBuilder.ChainPolicy.ExtraStore.AddRange(embedded);
+                chainBuilder.Build(certificate);
+                var names = chainBuilder.ChainElements.Cast<X509ChainElement>()
+                    .Select(e => CommonName(e.Certificate.Subject))
+                    .Where(n => n.Length > 0)
+                    .ToList();
+                return (CommonName(certificate.Subject), names);
+            }
+            finally
+            {
+                foreach (var item in embedded) item.Dispose();
+            }
         }
         catch (CryptographicException)
         {

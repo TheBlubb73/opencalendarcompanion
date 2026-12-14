@@ -15,8 +15,14 @@ public static class PagedRequests
     // Reads the link out of a decoded response, tolerating the shapes Microsoft actually returns: the
     // property is often absent and occasionally not a string at all.
     public static string? Next(JsonNode? page, string requestUrl, int collected, int maxItems) =>
-        Next(page is JsonObject o && o["@odata.nextLink"] is { } v && v.GetValueKind() == JsonValueKind.String ? (string?)v : null,
-            requestUrl, collected, maxItems);
+        Next(page, requestUrl, collected, maxItems, out _);
+
+    public static string? Next(JsonNode? page, string requestUrl, int collected, int maxItems, out bool truncated)
+    {
+        var link = page is JsonObject o && o["@odata.nextLink"] is { } v && v.GetValueKind() == JsonValueKind.String ? (string?)v : null;
+        truncated = collected >= maxItems && !string.IsNullOrWhiteSpace(link);
+        return Next(link, requestUrl, collected, maxItems);
+    }
 
     public static string? Next(string? nextLink, string requestUrl, int collected, int maxItems)
     {

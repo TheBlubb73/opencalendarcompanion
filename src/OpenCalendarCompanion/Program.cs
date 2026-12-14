@@ -28,7 +28,7 @@ static class Program
                                 ? ids.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!).ToHashSet()
                                 : [];
                             var data = await source.GetAsync(DateTime.Parse(PopupForm.Str(m, "start")), DateTime.Parse(PopupForm.Str(m, "end")), extra);
-                            popup.Post(new { type = "data", id, data.Events, data.Categories, data.Calendars, data.FailedCalendars });
+                            popup.Post(new { type = "data", id, data.Events, data.Categories, data.Calendars, data.FailedCalendars, data.IsPartial });
                         }
                         catch (Exception ex)
                         {
@@ -36,7 +36,7 @@ static class Program
                             // PopupForm.ReplyAsync, so this sink has to do the same job: the person gets the
                             // sentence written for them, the full exception goes where a developer looks.
                             System.Diagnostics.Debug.WriteLine(ex);
-                            popup.Post(new { type = "error", id, message = FriendlyError.Message(ex) });
+                            popup.Post(new { type = "error", id, message = FriendlyError.Message(ex), userFacing = ex is UserFacingException });
                         }
                         break;
                     case "openEvent": OpenEvent(app, m); break;

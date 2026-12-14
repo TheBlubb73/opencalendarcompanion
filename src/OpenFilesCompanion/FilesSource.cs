@@ -378,7 +378,8 @@ public sealed class FilesSource : IDisposable
     {
         try { return (await load(ct), ""); }
         catch (RankingUnavailableException ex) { return ([], $"{name} priority is unavailable. {ex.Message}"); }
-        catch (TokenUnavailableException ex) { return ([], $"{name} priority is unavailable. {ex.Message}"); }
+        catch (Exception ex) when (ex is TokenUnavailableException or UserFacingException)
+        { return ([], $"{name} priority is unavailable. {ex.Message}"); }
         catch (HttpRequestException ex)
         {
             var reason = ex.StatusCode is { } status ? $"HTTP {(int)status}" : "connection failed";
@@ -436,11 +437,7 @@ public sealed class FilesSource : IDisposable
         {
             string authorization;
             try { authorization = await tokens.GetTokenAsync(resource).WaitAsync(TimeSpan.FromSeconds(90), ct); }
-            // Two shapes of "no token": the InvalidOperationException this file was written against, and the
-            // UserFacingException the shared provider throws now that sign-in failures carry a sentence for
-            // the person reading them. Both mean the same thing here - the rank can't be built - and the
-            // sentence is kept because it is the one thing worth showing.
-            catch (Exception ex) when (ex is InvalidOperationException or UserFacingException)
+            catch (InvalidOperationException ex)
             { throw new TokenUnavailableException(ex.Message, ex); }
             ct.ThrowIfCancellationRequested();
             using var request = new HttpRequestMessage(method, url);

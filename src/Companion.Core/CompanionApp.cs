@@ -115,6 +115,7 @@ sealed class TrayContext : ApplicationContext
             var env = await CoreWebView2Environment.CreateAsync(null, app.DataFolder,
                 new CoreWebView2EnvironmentOptions { AllowSingleSignOnUsingOSPrimaryAccount = true });
             tokens = new OwaTokenProvider(env, app);
+            tokens.SignInBlocked += message => tray.ShowBalloonTip(10000, app.Name, message, ToolTipIcon.Warning);
             await tokens.InitAsync();
             popup = new PopupForm(app);
             configure(popup, tokens);

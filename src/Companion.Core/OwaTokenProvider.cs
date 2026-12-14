@@ -41,7 +41,8 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     readonly WebViewSuspension suspension;
     readonly OwaUnloadSuspension unload;
     readonly Dictionary<string, Captured> tokens = [];
-    readonly Dictionary<string, (TaskCompletionSource<string> Wait, long SinceSeq)> pending = [];
+    readonly SignInWaits pending = new();
+    internal event Action<string>? SignInBlocked;
     // The tenant of the first token we read this session. See SameTenant.
     string? pinnedTenant;
     // Counts page loads, so a token can be recognised as belonging to a page that is no longer there.
@@ -130,12 +131,9 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var to) || M365Origins.MayNavigate(to)) return;
             e.Cancel = true;
             log.Line($"Blocked the sign-in window from navigating to {to.GetLeftPart(UriPartial.Authority)}.");
-            // Don't leave a dead window, and don't reload into a renderer the unload has already suspended.
-            form.BeginInvoke(() =>
-            {
-                unload.CancelAndResume();
-                view.CoreWebView2.Navigate(owaUrl);
-            });
+            if (!pending.Block()) return;
+            Unload();
+            SignInBlocked?.Invoke(SignInWaits.Unsupported);
         };
         cw.NavigationCompleted += async (_, _) =>
         {
@@ -160,12 +158,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     {
         if (tokens.TryGetValue(resource, out var t) && Usable(t, tokenEpoch, DateTimeOffset.UtcNow))
             return Task.FromResult(t.Token);
-        if (pending.TryGetValue(resource, out var waiting)) return waiting.Wait.Task;
-        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Only something captured from here on can answer this wait; see Answers.
-        pending[resource] = (tcs, captureSeq);
-        if (pending.Count == 1) Load();
-        return tcs.Task;
+        return pending.Request(resource, captureSeq, Load);
     }
 
     // Is this cached token something we may hand out? Both halves have caused a stuck popup: a token is
@@ -209,6 +202,7 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
 
     public void ShowForSignIn()
     {
+        pending.AllowRetry();
         signInVisible = true;
         unload.CancelAndResume();
         var wa = Screen.PrimaryScreen!.WorkingArea;
@@ -240,11 +234,51 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
     void FailPending(string message)
     {
         log.Line($"Stopped waiting for a token: {message}. {Why()}");
-        var waits = pending.Values.ToList();
-        pending.Clear();
         promptTimer?.Stop();
         giveUpTimer?.Stop();
-        foreach (var w in waits) w.Wait.TrySetException(new UserFacingException(message));
+        pending.Fail(message);
+    }
+
+    internal sealed class SignInWaits
+    {
+        internal const string Unsupported = "This account requires an unsupported login method. Use Outlook on the web or choose Switch account from the tray menu.";
+        readonly Dictionary<string, (TaskCompletionSource<string> Wait, long SinceSeq)> waits = [];
+        bool blocked;
+        public int Count => waits.Count;
+        public IEnumerable<string> Keys => waits.Keys;
+
+        public bool Block()
+        {
+            if (blocked) return false;
+            blocked = true;
+            Fail(Unsupported);
+            return true;
+        }
+
+        public void AllowRetry() => blocked = false;
+
+        public Task<string> Request(string resource, long sinceSeq, Action load)
+        {
+            if (blocked) return Task.FromException<string>(new UserFacingException(Unsupported));
+            if (waits.TryGetValue(resource, out var waiting)) return waiting.Wait.Task;
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waits[resource] = (tcs, sinceSeq);
+            if (Count == 1) load();
+            return tcs.Task;
+        }
+
+        public void Fail(string message)
+        {
+            foreach (var w in waits.Values) w.Wait.TrySetException(new UserFacingException(message));
+            waits.Clear();
+        }
+
+        public TaskCompletionSource<string>? Take(string resource, long seq)
+        {
+            if (!waits.TryGetValue(resource, out var w) || !Answers(seq, w.SinceSeq)) return null;
+            waits.Remove(resource);
+            return w.Wait;
+        }
     }
 
     // Says what was waited for and what actually arrived, which the sentence above cannot: "that service
@@ -343,11 +377,10 @@ public sealed class OwaTokenProvider : ITokenProvider, IDisposable
         log.Line($"Captured #{captured.Seq} a {resource} token from {uri.Authority} while on {page.Authority} (requested by {e.RequestedSourceKind}, load {captured.Epoch}, {verdict}).");
         if (M365Origins.ApiBaseFor(uri, page) is { } api) Host = api;
         capturedSinceNavigate = true;
-        if (pending.TryGetValue(resource, out var waiting) && Answers(captured.Seq, waiting.SinceSeq))
+        if (pending.Take(resource, captured.Seq) is { } waiting)
         {
-            pending.Remove(resource);
             if (pending.Count == 0) Unload();
-            waiting.Wait.TrySetResult(auth);
+            waiting.TrySetResult(auth);
         }
     }
 

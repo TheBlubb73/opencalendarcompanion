@@ -400,6 +400,15 @@ public class FilesSourceTests
     }
 
     [Fact]
+    public async Task UnsupportedSignInReachesFileSearchWithoutBeingReplacedByAGenericError()
+    {
+        using var client = new HttpClient(new Handler((_, _) => throw new InvalidOperationException("Unexpected request.")));
+        using var source = new FilesSource(new Tokens(TokenResource.Graph, new UserFacingException("Use Outlook on the web.")), client);
+        var error = await Assert.ThrowsAsync<UserFacingException>(() => source.SearchAsync("*", [], 0));
+        Assert.Equal("Use Outlook on the web.", FriendlyError.Message(error));
+    }
+
+    [Fact]
     public async Task MissingOutlookTokenReportsUnavailableCollaboratorsAndKeepsGraphSearchWorking()
     {
         using var client = new HttpClient(new Handler((_, _) => Task.FromResult(Page())));
@@ -564,12 +573,12 @@ public class FilesSourceTests
             return await send(request, ct);
         }
     }
-    sealed class Tokens(string? unavailableResource = null) : ITokenProvider
+    sealed class Tokens(string? unavailableResource = null, Exception? failure = null) : ITokenProvider
     {
         public int Invalidations { get; private set; }
         public string Host => "https://outlook.office.com";
         public Task<string> GetTokenAsync(string resource = TokenResource.Outlook) => resource == unavailableResource
-            ? Task.FromException<string>(new InvalidOperationException("Sign-in was cancelled.")) : Task.FromResult("Bearer test-token");
+            ? Task.FromException<string>(failure ?? new InvalidOperationException("Sign-in was cancelled.")) : Task.FromResult("Bearer test-token");
         public void Invalidate(string resource = TokenResource.Outlook) => Invalidations++;
     }
 }

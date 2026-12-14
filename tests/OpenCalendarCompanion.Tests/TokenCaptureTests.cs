@@ -8,6 +8,34 @@ namespace OpenCalendarCompanion.Tests;
 // on a live tenant, traced with OCC_DEVTOOLS=1.
 public class TokenCaptureTests
 {
+    [Fact]
+    public async Task UnsupportedSignInEndsAllWaitsAndOnlyAnExplicitRetryStartsAnotherLoad()
+    {
+        var waits = new OwaTokenProvider.SignInWaits();
+        var loads = 0;
+        Task<string> Request(string resource) => waits.Request(resource, 0, () => loads++);
+        var first = Request(TokenResource.Outlook);
+        var second = Request(TokenResource.Graph);
+        Assert.Same(first, Request(TokenResource.Outlook));
+        Assert.True(waits.Block());
+        Assert.False(waits.Block());
+        foreach (var task in new[] { first, second, Request(TokenResource.Graph) })
+        {
+            Assert.True(task.IsFaulted);
+            var error = await Assert.ThrowsAsync<UserFacingException>(() => task);
+            Assert.Contains("Switch account", FriendlyError.Message(error));
+        }
+        Assert.Equal(0, waits.Count);
+        Assert.Equal(1, loads);
+
+        waits.AllowRetry();
+        var retry = Request(TokenResource.Graph);
+        Assert.Equal(2, loads);
+        Assert.Null(waits.Take(TokenResource.Graph, 0));
+        waits.Take(TokenResource.Graph, 1)!.SetResult("synthetic");
+        Assert.Equal("synthetic", await retry);
+    }
+
     static readonly DateTimeOffset Now = new(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
 
     static OwaTokenProvider.Captured Token(long epoch, long seq, DateTimeOffset expires) =>

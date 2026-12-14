@@ -210,7 +210,8 @@ public class CodeSigningTests : IDisposable
     public void AReleaseSignedByTheRealPublisherPassesEndToEnd()
     {
         var sample = Environment.GetEnvironmentVariable("OCC_SIGNED_SAMPLE");
-        if (string.IsNullOrWhiteSpace(sample) || !File.Exists(sample)) return;
+        if (string.IsNullOrWhiteSpace(sample)) return;
+        Assert.True(File.Exists(sample), "OCC_SIGNED_SAMPLE must point to an existing signed release executable.");
 
         var result = CodeSigning.Verify(sample);
         Assert.Equal(CodeSigning.Verdict.Trusted, result.Verdict);

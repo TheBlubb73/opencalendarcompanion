@@ -17,7 +17,10 @@ public sealed record CalendarInfo(string Id, string Name, string? Color, string?
 
 public sealed record CalendarData(
     IReadOnlyList<CalendarEvent> Events, IReadOnlyDictionary<string, string> Categories,
-    IReadOnlyList<CalendarInfo>? Calendars = null, IReadOnlyList<string>? FailedCalendars = null);
+    IReadOnlyList<CalendarInfo>? Calendars = null, IReadOnlyList<string>? FailedCalendars = null)
+{
+    internal bool IsPartial { get; init; }
+}
 
 public interface ICalendarSource
 {
@@ -49,16 +52,18 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     public async Task<CalendarData> GetAsync(DateTime start, DateTime end, IReadOnlyCollection<string> extraCalendarIds, CancellationToken ct = default)
     {
         var categories = await GetCategoriesAsync(ct);
-        var calendars = await GetCalendarsAsync(ct);
+        var (calendars, calendarsTruncated) = await GetCalendarsAsync(ct);
         var range = $"startDateTime={start:yyyy-MM-ddTHH:mm:ss}&endDateTime={end:yyyy-MM-ddTHH:mm:ss}&$top=250&$orderby=Start/DateTime&$select={Select}";
-        var events = await GetEventsAsync($"{tokens.Host}/api/v2.0/me/calendarview?{range}", null, ct);
+        var (events, eventsTruncated) = await GetEventsAsync($"{tokens.Host}/api/v2.0/me/calendarview?{range}", null, ct);
         var failed = new List<string>();
         foreach (var calendar in calendars.Where(c => !c.IsDefault && extraCalendarIds.Contains(c.Id)))
         {
             try
             {
-                events.AddRange(await GetEventsAsync(
-                    $"{tokens.Host}/api/v2.0/me/calendars/{Uri.EscapeDataString(calendar.Id)}/calendarview?{range}", calendar.Id, ct));
+                var (extra, truncated) = await GetEventsAsync(
+                    $"{tokens.Host}/api/v2.0/me/calendars/{Uri.EscapeDataString(calendar.Id)}/calendarview?{range}", calendar.Id, ct);
+                events.AddRange(extra);
+                eventsTruncated |= truncated;
             }
             catch (HttpRequestException) { failed.Add(calendar.Name); }
         }
@@ -66,10 +71,10 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
         // visible on a screen somebody has to be sitting in front of.
         log.Line($"Read {events.Count} events from {new Uri(tokens.Host).Authority} across {calendars.Count} calendar(s), " +
             $"{(failed.Count > 0 ? string.Join(", ", failed) + " failed" : "no calendar failed")}, together with {categories.Count} categories.");
-        return new CalendarData(events, categories, calendars, failed);
+        return new CalendarData(events, categories, calendars, failed) { IsPartial = calendarsTruncated || eventsTruncated };
     }
 
-    async Task<List<CalendarEvent>> GetEventsAsync(string? url, string? calendarId, CancellationToken ct)
+    async Task<(List<CalendarEvent> Events, bool Truncated)> GetEventsAsync(string? url, string? calendarId, CancellationToken ct)
     {
         var events = new List<CalendarEvent>();
         while (url != null)
@@ -84,12 +89,13 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             // The next page is only followed when it is the same origin that served this one: a response
             // naming an absolute URL would otherwise send this bearer token to that URL, and these loops now
             // run against subscribed third-party calendars too. See PagedRequests.
-            url = PagedRequests.Next(json, url, events.Count, MaxEvents);
+            url = PagedRequests.Next(json, url, events.Count, MaxEvents, out var truncated);
+            if (truncated) return (events, true);
         }
-        return events;
+        return (events, false);
     }
 
-    async Task<IReadOnlyList<CalendarInfo>> GetCalendarsAsync(CancellationToken ct)
+    async Task<(IReadOnlyList<CalendarInfo> Calendars, bool Truncated)> GetCalendarsAsync(CancellationToken ct)
     {
         try
         {
@@ -99,11 +105,12 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
             {
                 var json = await GetJsonAsync(url, ct);
                 foreach (var c in json["value"]!.AsArray()) if (MapCalendar(c!) is { } calendar) calendars.Add(calendar);
-                url = PagedRequests.Next(json, url, calendars.Count, MaxCalendars);
+                url = PagedRequests.Next(json, url, calendars.Count, MaxCalendars, out var truncated);
+                if (truncated) return (calendars, true);
             }
-            return calendars;
+            return (calendars, false);
         }
-        catch (HttpRequestException) { return []; }
+        catch (HttpRequestException) { return ([], false); }
     }
 
     internal static CalendarInfo? MapCalendar(JsonNode c)
