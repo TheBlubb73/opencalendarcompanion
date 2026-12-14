@@ -39,6 +39,17 @@ public class MeetingLinkTests
         Assert.Equal("https://example.com/x", OutlookRestSource.CalendarItemUrl("https://example.com/x"));
     }
 
+    // The rewrite copies WebLink's scheme and host into a URL that later reaches the shell, and WebLink is a
+    // field of an invitation. Rewriting fixes a shape, so a link that is cleartext or carries credentials is
+    // passed on as it arrived rather than reproduced in a form the app built itself.
+    [Theory]
+    [InlineData("http://outlook.office.com/owa/?itemid=AAMk%2Bab%2Fc%3D&path=/calendar/item")]
+    [InlineData("https://outlook.office.com@evil.test/owa/?itemid=AAMk%2Bab%2Fc%3D&path=/calendar/item")]
+    public void LeavesAWebLinkItShouldNotRewriteAlone(string webLink)
+    {
+        Assert.Equal(webLink, OutlookRestSource.CalendarItemUrl(webLink));
+    }
+
     [Theory]
     [InlineData("A/B+C=", "msteams://teams.microsoft.com/l/meeting/details?eventId=A-B_C=")]
     [InlineData(null, null)]
@@ -47,58 +58,24 @@ public class MeetingLinkTests
         Assert.Equal(expected, OutlookRestSource.TeamsLink(id));
     }
 
+    // A Location URL is handed to the shell on one click, and the Location field of a meeting request is
+    // written by whoever sent it. Any host may appear there - that is the feature - so what is insisted on is
+    // https and no credentials, which rules out "https://outlook.office.com@evil.test/" as surely as a
+    // lookalike host rules out a trusted-looking one.
     [Theory]
     [InlineData("https://riverside.fm/studio/hanselminutes", "https://riverside.fm/studio/hanselminutes")]
     [InlineData("Podcast studio: https://zencastr.com/abc123.", "https://zencastr.com/abc123")]
-    [InlineData("http://localhost:8080/room", "http://localhost:8080/room")]
+    [InlineData("https://outlook.office.com@evil.test/room", null)]
+    [InlineData("http://localhost:8080/room", null)] // a room link that travels in clear is not a room link
     [InlineData("Conference Room B", null)]
     [InlineData("room@contoso.com", null)]
     [InlineData("javascript:alert(1)", null)]
     [InlineData("file:///C:/temp/recording", null)]
     [InlineData("", null)]
     [InlineData(null, null)]
-    public void RecognizesHttpAndHttpsLocationUrlsOnly(string? location, string? expected)
+    public void RecognizesHttpsLocationUrlsOnly(string? location, string? expected)
     {
         Assert.Equal(expected, OutlookRestSource.FindLocationUrl(location));
-    }
-
-    [Fact]
-    public async Task EventWithUrlLocationGetsJoinUrlAndPlainTextLocationDoesNot()
-    {
-        using var client = new HttpClient(new LocationEventsHandler());
-        var source = new OutlookRestSource(new FakeTokenProvider(), client);
-
-        var data = await source.GetAsync(DateTime.Today, DateTime.Today.AddDays(1));
-
-        Assert.Equal("https://podcast.studio/rooms/tuesday", data.Events[0].JoinUrl);
-        Assert.Null(data.Events[1].JoinUrl);
-    }
-
-    sealed class FakeTokenProvider : ITokenProvider
-    {
-        public string Host => "https://outlook.example";
-        public Task<string> GetTokenAsync(string resource = TokenResource.Outlook) => Task.FromResult("Bearer token");
-        public void Invalidate(string resource = TokenResource.Outlook) { }
-    }
-
-    sealed class LocationEventsHandler : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var json = request.RequestUri!.AbsolutePath.EndsWith("/calendarview", StringComparison.Ordinal)
-                ? """
-                  {"value":[
-                    {"Id":"a","Subject":"Podcast","Location":{"DisplayName":"https://podcast.studio/rooms/tuesday"},
-                     "Start":{"DateTime":"2026-12-08T09:00:00"},"End":{"DateTime":"2026-12-08T10:00:00"}},
-                    {"Id":"b","Subject":"Sync","Location":{"DisplayName":"Conference room 4"},
-                     "Start":{"DateTime":"2026-12-08T11:00:00"},"End":{"DateTime":"2026-12-08T12:00:00"}}]}
-                  """
-                : """{"value":[]}""";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(json, Encoding.UTF8, "application/json")
-            });
-        }
     }
 
     // The OnlineMeeting.JoinUrl API field used to be used as it stood. It is no better than the free
@@ -166,16 +143,64 @@ public class MeetingLinkTests
         public void Invalidate(string resource = Companion.TokenResource.Outlook) { }
     }
 
+    // The calendar view gets the fixture; the categories and calendar-list calls the source also makes are
+    // answered with an empty list, so a test sees exactly the events it wrote and not the fixture parsed as
+    // a calendar twice.
     sealed class OneAnswerHandler(string calendarJson) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var json = request.RequestUri!.AbsolutePath.EndsWith("/MasterCategories", StringComparison.Ordinal)
+            var path = request.RequestUri!.AbsolutePath;
+            var json = path.EndsWith("/MasterCategories", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith("/me/calendars", StringComparison.OrdinalIgnoreCase)
                 ? """{"value":[]}"""
                 : calendarJson;
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    // Upstream's own end-to-end check that a location which is a URL becomes the Join link and a plain-text
+    // location does not. Kept as it arrived: our https-only rule is precisely what this has to pass, and the
+    // address it uses is https, so nothing here was adapted - which is the useful part, that the rule and
+    // the feature are still tested against the same expectation.
+    [Fact]
+    public async Task EventWithUrlLocationGetsJoinUrlAndPlainTextLocationDoesNot()
+    {
+        using var client = new HttpClient(new LocationEventsHandler());
+        var source = new OutlookRestSource(new FakeTokenProvider(), client);
+
+        var data = await source.GetAsync(DateTime.Today, DateTime.Today.AddDays(1));
+
+        Assert.Equal("https://podcast.studio/rooms/tuesday", data.Events[0].JoinUrl);
+        Assert.Null(data.Events[1].JoinUrl);
+    }
+
+    sealed class FakeTokenProvider : ITokenProvider
+    {
+        public string Host => "https://outlook.example";
+        public Task<string> GetTokenAsync(string resource = TokenResource.Outlook) => Task.FromResult("Bearer token");
+        public void Invalidate(string resource = TokenResource.Outlook) { }
+    }
+
+    sealed class LocationEventsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var json = request.RequestUri!.AbsolutePath.EndsWith("/calendarview", StringComparison.Ordinal)
+                ? """
+                  {"value":[
+                    {"Id":"a","Subject":"Podcast","Location":{"DisplayName":"https://podcast.studio/rooms/tuesday"},
+                     "Start":{"DateTime":"2026-12-08T09:00:00"},"End":{"DateTime":"2026-12-08T10:00:00"}},
+                    {"Id":"b","Subject":"Sync","Location":{"DisplayName":"Conference room 4"},
+                     "Start":{"DateTime":"2026-12-08T11:00:00"},"End":{"DateTime":"2026-12-08T12:00:00"}}]}
+                  """
+                : """{"value":[]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
             });
         }
     }

@@ -159,9 +159,11 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
         var preview = S("BodyPreview");
         var location = S("Location", "DisplayName");
         var locationUri = S("Location", "LocationUri");
-        // A structured API field used to be taken as it stood while a link scraped out of free text had
-        // to pass the host allowlist below. Both are attacker-influenceable, because anyone can send a
-        // meeting invitation, so both now answer to the same rule.
+        // A structured API field used to be taken as it stood while a link scraped out of free text had to
+        // pass the host allowlist below. Both are attacker-influenceable, because anyone can send a meeting
+        // invitation, so the fields that claim to be a join link now answer to the same rule as the text.
+        // The location fallbacks are deliberately after FindJoinUrl: a known meeting provider's link wins
+        // over an arbitrary URL from the same field, and only a field with no provider link falls through.
         var join = SanitizeJoinUrl(S("OnlineMeeting", "JoinUrl") ?? S("OnlineMeetingUrl"))
             ?? FindJoinUrl(location) ?? FindLocationUrl(location) ?? FindLocationUrl(locationUri)
             ?? FindJoinUrl(preview);
@@ -196,6 +198,12 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     internal static string? CalendarItemUrl(string? webLink)
     {
         if (!Uri.TryCreate(webLink, UriKind.Absolute, out var uri)) return webLink;
+        // This rewrite carries WebLink's scheme and host into a URL the app later hands to the shell, and
+        // WebLink is an invitation field. An applink built from a cleartext http:// link, or from one with
+        // credentials in it ("https://outlook.office.com@evil.test/" - that host is the userinfo, not the
+        // server), would reach the browser in that shape. Rewriting exists to fix a URL shape, so anything
+        // else is passed through exactly as it arrived rather than made to look better than it is.
+        if (uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0) return webLink;
         var itemId = System.Web.HttpUtility.ParseQueryString(uri.Query)["itemid"];
         return string.IsNullOrEmpty(itemId) ? webLink
             : $"{uri.Scheme}://{uri.Host}/calendar/applink/item/{Uri.EscapeDataString(itemId)}";
@@ -213,6 +221,11 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     }
 
     // A meeting's Location field can hold a direct URL (for example a podcast studio or custom room link).
+    // Any host may legitimately appear there - that is the feature - so what this insists on instead is
+    // https and no credentials: a link arriving in an invitation must not travel in clear, and a URL like
+    // "https://outlook.office.com@evil.test/" reads to a browser as a request for evil.test with
+    // "outlook.office.com" as its userinfo. Where the link goes beyond that is the user's call, made by
+    // clicking Join, and it is only ever handed to the shell through PopupForm.IsOpenableUrl.
     internal static string? FindLocationUrl(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
@@ -220,7 +233,8 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
         if (!m.Success) return null;
         var candidate = m.Value.TrimEnd('.', ',', ')', '>', ';', ':');
         return Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && uri.Scheme == Uri.UriSchemeHttps
+            && uri.UserInfo.Length == 0
             && !string.IsNullOrEmpty(uri.Host)
             ? candidate : null;
     }
@@ -241,6 +255,8 @@ sealed partial class OutlookRestSource(ITokenProvider tokens, HttpClient? client
     [GeneratedRegex(@"https://(?:teams\.microsoft\.com/l/meetup-join|teams\.live\.com/meet|(?:[\w-]+\.)*zoom\.us/(?:j|my|w)/|meet\.google\.com/|(?:[\w-]+\.)*webex\.com/(?:meet|join|[\w.-]+/j\.php)|(?:[\w-]+\.)*gotomeeting\.com/join|(?:[\w-]+\.)*chime\.aws/)[^\s""'<>]*", RegexOptions.IgnoreCase)]
     private static partial Regex JoinUrlRegex();
 
-    [GeneratedRegex(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase)]
+    // https only, matching FindLocationUrl: the regex is the first filter and the method the second, and a
+    // pattern that still offered http:// would only ever be rejected again a few lines later.
+    [GeneratedRegex(@"https://[^\s""'<>]+", RegexOptions.IgnoreCase)]
     private static partial Regex LocationUrlRegex();
 }
