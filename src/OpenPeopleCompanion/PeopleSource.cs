@@ -200,8 +200,11 @@ sealed class PeopleSource(ITokenProvider tokens, HttpClient? client = null)
         Action<OrgProgress>? progress = null, CancellationToken ct = default)
     {
         if (maxManagerLevels is < 1 or > MaxManagerLevels) throw new ArgumentOutOfRangeException(nameof(maxManagerLevels));
+        // Both are sentences written for the person in front of the popup, so they are marked as such:
+        // FriendlyError lets a UserFacingException through as it stands and replaces anything else with a
+        // general fault, which would throw away the one thing we know about this failure.
         var person = await GetUserAsync(key, ct) ?? throw new UserFacingException("That person isn't in your organization's directory.");
-        if (person.Id == null) throw new InvalidOperationException("This directory entry has no user ID.");
+        if (person.Id == null) throw new UserFacingException("This directory entry has no user ID.");
         progress?.Invoke(new OrgProgress("person", Person: person));
         async Task<List<Person>> LoadReportsAsync(string id, string stage)
         {

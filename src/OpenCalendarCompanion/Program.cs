@@ -32,7 +32,11 @@ static class Program
                         }
                         catch (Exception ex)
                         {
-                            popup.Post(new { type = "error", id, message = ex.Message });
+                            // The page prints this string verbatim, and "load" answers here rather than through
+                            // PopupForm.ReplyAsync, so this sink has to do the same job: the person gets the
+                            // sentence written for them, the full exception goes where a developer looks.
+                            System.Diagnostics.Debug.WriteLine(ex);
+                            popup.Post(new { type = "error", id, message = FriendlyError.Message(ex) });
                         }
                         break;
                     case "openEvent": OpenEvent(app, m); break;
